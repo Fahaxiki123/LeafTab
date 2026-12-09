@@ -336,9 +336,21 @@ namespace LeafTab
                 {
                     StartComIdleTimer(isPrimaryInstance: true);
                 }
+                else if (req.IsBackgroundWarmup && !_hasHandledExternalOpen && GetVisibleWindowsCount() == 0)
+                {
+                    // Pre-inflate WPF visual templates and warm one hidden IExplorerBrowser off-screen at idle
+                    // so the very first folder open after login hits warm memory instead of cold COM init.
+                    mainWindow.ScheduleSilentStandbyPrewarm();
+                }
             }
             else
             {
+                // Pre-parse single local target PIDL before Show() (pure Shell parse, never touches HwndHost before Show()).
+                if (!_isSelfTest && req.Targets.Count == 1)
+                {
+                    Views.MainWindow.TryPreparseLocalTargetPidl(req.Targets[0]);
+                }
+
                 mainWindow.Show();
 
                 if (!_isSelfTest)
@@ -533,13 +545,16 @@ namespace LeafTab
                 }
             }
 
+            string? targetFsPath = PidlManager.TryGetFileSystemPath(targetPidl);
             foreach (MainWindow w in ordered)
             {
                 foreach (ExplorerTabItem tab in w.Tabs)
                 {
                     if (!tab.BrowserHost.IsShowingSearchResults &&
                         tab.CurrentPidl != IntPtr.Zero &&
-                        PidlManager.AreEqual(tab.CurrentPidl, targetPidl))
+                        (PidlManager.AreEqual(tab.CurrentPidl, targetPidl) ||
+                         (!string.IsNullOrWhiteSpace(targetFsPath) &&
+                          ShellAssociationRecovery.PathsEqual(tab.FileSystemPath, targetFsPath))))
                     {
                         return (w, tab);
                     }

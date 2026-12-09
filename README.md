@@ -2,15 +2,24 @@
 
 **[获取最新稳定版](https://github.com/Fahaxiki123/LeafTab/releases/latest)** · [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)
 
-截至 **2026-11-21** 已核对发布版本：**v0.6.10 搜索、预览、移窗与卸载可靠性修复版**（2026-11-21 发布）。
+截至 **2026-12-09** 已核对发布版本：**v0.7.0 原生前置全面接管与启动/选中加速版**（2026-12-09 发布）。
 
-**[下载 v0.6.10 Windows x64 安装包](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.6.10/LeafTab-v0.6.10-Setup-x64.exe)** · [版本说明](https://github.com/Fahaxiki123/LeafTab/releases/tag/v0.6.10) · [SHA-256 校验文件](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.6.10/SHA256SUMS.txt) · [同版本源码](https://github.com/Fahaxiki123/LeafTab/tree/v0.6.10)
+**[下载 v0.7.0 Windows x64 安装包](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.7.0/LeafTab-v0.7.0-Setup-x64.exe)** · [版本说明](https://github.com/Fahaxiki123/LeafTab/releases/tag/v0.7.0) · [SHA-256 校验文件](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.7.0/SHA256SUMS.txt) · [同版本源码](https://github.com/Fahaxiki123/LeafTab/tree/v0.7.0)
 
 一款面向 **Windows 10 x64（1903~22H2）与 Windows 11 x64** 的轻量级、无广告、零注入多标签资源管理器。
 
-内部直接托管 Windows 官方公开的 `IExplorerBrowser`（`SHELLDLL_DefView`）原生视图控件，外层基于 `.NET Framework 4.8 + WPF` 打造简约高级的 **Apple 风「极简云雾」液态玻璃（Liquid Glass）** 功能区、自适应圆弧连接标签栏（空间不足时可横向滚动并使用标签列表）、极简无框悬浮命令栏、SF Symbols 双色调分层矢量图标体系、可交互面包屑与异步搜索舱。提供轻量级 **图形化一键安装包（约 382.5 KiB）**，基于系统自带运行时，零第三方 DLL 依赖。
+内部直接托管 Windows 官方公开的 `IExplorerBrowser`（`SHELLDLL_DefView`）原生视图控件，外层基于 `.NET Framework 4.8 + WPF` 打造简约高级的 **Apple 风「极简云雾」液态玻璃（Liquid Glass）** 功能区、自适应圆弧连接标签栏（空间不足时可横向滚动并使用标签列表）、极简无框悬浮命令栏、SF Symbols 双色调分层矢量图标体系、可交互面包屑与异步搜索舱。提供轻量级 **图形化一键安装包（约 491.0 KiB）**，基于系统自带运行时，零第三方 DLL 依赖。
 
 ---
+
+## 0.7.0 更新内容
+
+- **微信 / WPS 等 `explorer.exe /select` 零闪烁前置全面接管**：新增内置原生 x64 COM 桥接模块 `LeafTabExplorerBridge.dll`（静态编译、零外部运行时依赖、自动随单文件主程序释放与安全备份恢复），通过标准 `CLSID_ExplorerLauncher`（`{1f849cce-2546-4b9f-b03e-4004781bdc40}`）在原生 `CabinetWClass` 窗口创建前即完成精准拦截并移交前台焦点直达 LeafTab，彻底消除微信/WPS 等硬编码调用 `explorer.exe /select` 导致的先闪系统窗口、延迟接管与双开残留；桌面/任务栏启动、`/factory` 宿主、控制面板、`ms-settings:`、URL 与普通文件直启均透明透传原生系统组件，无黑屏风险。
+- **Win11 Shell 动词与原生选中协议全量补齐**：补齐 Windows 11 的 `Folder\shell\opennewtab` 与 `opennewprocess` 覆盖与归属恢复；`ShellSelectionBrowser` 继承 `StandardOleMarshalObject` 强制跨进程 COM 封送回 STA UI 线程，根治 `80004003 NullReferenceException` 竞态并补全前台激活回调；新增 `PidlManager.AreEquivalentFolder` 路径等价匹配，解决 `Documents` 等 KnownFolder 子目录 PIDL 复用错配；同步加固兜底窗口重定向器（`EnumWindows` 过滤 Win11 25H2 预加载隐藏窗、补齐 `Quit()` 后 `WM_CLOSE` 回退与诊断日志）。
+- **冷启动、热唤醒与大目录选中全面提速**：
+  - 安装/升级具备管理员权限时自动调用系统 64 位 `ngen.exe` 预编译原生映像（非管理员静默跳过，卸载自动清理），冷启动实测从 ~2.36 秒压缩至 ~0.5 秒级，热驻留管道命中直达 ~6 ms；
+  - 消除普通目录 `/select` 枚举未就绪时在 UI 线程线性扫描最多 2,000 项的卡顿；`WaitForFolderNavigationAsync` 升级为事件驱动 0ms 唤醒，选中重试改为快速阶梯退避；
+  - 优化 `--background` 开机静默预热与 `Loaded` 零额外派发启动路径。
 
 ## 0.6.10 更新内容
 
@@ -94,9 +103,9 @@
 
 ## 下载与安装
 
-前往 [**最新稳定版下载页**](https://github.com/Fahaxiki123/LeafTab/releases/latest) 获取当前发布。上方 v0.6.10 安装包、校验文件和源码均固定到同一版本；后续升级使用最新稳定版入口，查找旧版使用 [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)。
+前往 [**最新稳定版下载页**](https://github.com/Fahaxiki123/LeafTab/releases/latest) 获取当前发布。上方 v0.7.0 安装包、校验文件和源码均固定到同一版本；后续升级使用最新稳定版入口，查找旧版使用 [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)。
 
-- **已核对的 v0.6.10 图形化安装包**：[LeafTab-v0.6.10-Setup-x64.exe](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.6.10/LeafTab-v0.6.10-Setup-x64.exe)（约 382.5 KiB）
+- **已核对的 v0.7.0 图形化安装包**：[LeafTab-v0.7.0-Setup-x64.exe](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.7.0/LeafTab-v0.7.0-Setup-x64.exe)（约 491.0 KiB）
   - 纯用户态免管理员权限安装（默认安装至 `%LOCALAPPDATA%\Programs\LeafTab`），支持自定义安装路径与覆盖升级；
   - 安装向导内可一键勾选**「设为默认资源管理器（接管文件夹与 Win+E）」**、**「添加文件夹右键菜单」**与**「桌面/开始菜单快捷方式」**；
   - 支持在 Windows **「设置 → 应用 → 安装的应用」**中一键干净卸载，卸载时自动恢复系统默认文件夹打开方式，不留任何损坏关联。
@@ -195,7 +204,7 @@ msbuild LeafTab.sln /t:Restore,Build /p:Configuration=Release /p:Platform=x64
 编译产物位于：
 ```text
 src\LeafTab\bin\x64\Release\net48\LeafTab.exe                              # 主程序编译产物（由安装包自动压缩内嵌）
-src\LeafTab.Setup\bin\x64\Release\net48\LeafTab-v0.6.10-Setup-x64.exe      # 图形化一键安装包（内嵌压缩主程序与卸载向导）
+src\LeafTab.Setup\bin\x64\Release\net48\LeafTab-v0.7.0-Setup-x64.exe       # 图形化一键安装包（内嵌压缩主程序与卸载向导）
 ```
 
 ---

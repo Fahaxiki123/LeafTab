@@ -37,8 +37,11 @@ namespace LeafTab.Services
                     _windows = (IShellWindowsRegistration)Activator.CreateInstance(type)!;
                 }
                 if (_browser == null)
+                {
+                    var uiDispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
                     _browser = new ShellSelectionBrowser(hwnd, acquireShellView, activate, isEnabled,
-                        () => System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(new Action(Dispose)));
+                        () => uiDispatcher.BeginInvoke(new Action(Dispose)));
+                }
                 else
                     _browser.SetView(acquireShellView, activate, isEnabled);
 
@@ -139,7 +142,7 @@ namespace LeafTab.Services
     }
 
     [ComVisible(true), ClassInterface(ClassInterfaceType.AutoDispatch)]
-    public sealed class ShellSelectionBrowser : LeafTab.Interop.IServiceProvider, IShellSelectionBrowser, IShellWebBrowserApp
+    public sealed class ShellSelectionBrowser : StandardOleMarshalObject, LeafTab.Interop.IServiceProvider, IShellSelectionBrowser, IShellWebBrowserApp
     {
         private const int E_NOINTERFACE = unchecked((int)0x80004002);
         private const int E_NOTIMPL = unchecked((int)0x80004001);
@@ -165,13 +168,17 @@ namespace LeafTab.Services
         internal void SetView(Func<IntPtr> acquireView, Action? activate, Func<bool>? isEnabled)
         { _acquireView = acquireView; _activate = activate; _isEnabled = isEnabled; }
         internal void Detach() { _acquireView = null; _activate = null; _isEnabled = null; }
-        private bool IsAvailable()
+        private bool IsAvailable(out Func<IntPtr>? acquireView)
         {
-            if (_acquireView == null) return false;
-            if (_isEnabled == null || _isEnabled()) return true;
+            acquireView = _acquireView;
+            if (acquireView == null) return false;
+            Func<bool>? isEnabled = _isEnabled;
+            if (isEnabled == null || isEnabled()) return true;
             _invalidate?.Invoke();
+            acquireView = null;
             return false;
         }
+        private bool IsAvailable() => IsAvailable(out _);
         private void RequireAvailable()
         {
             if (!IsAvailable()) throw new COMException("The registered Shell view is no longer available.", E_NOINTERFACE);
@@ -180,19 +187,23 @@ namespace LeafTab.Services
         public int QueryService(ref Guid service, ref Guid iid, out IntPtr result)
         {
             result = IntPtr.Zero;
-            if (!IsAvailable()) return E_NOINTERFACE;
-            if (service == ShellConstants.IID_IFolderView || service == ShellConstants.IID_IFolderView2 || service == ShellConstants.IID_IShellView)
+            try
             {
-                IntPtr view = _acquireView!();
-                if (view == IntPtr.Zero) return E_NOINTERFACE;
-                try { return Marshal.QueryInterface(view, ref iid, out result); }
-                finally { Marshal.Release(view); }
+                if (!IsAvailable(out Func<IntPtr>? acquireView) || acquireView == null) return E_NOINTERFACE;
+                if (service == ShellConstants.IID_IFolderView || service == ShellConstants.IID_IFolderView2 || service == ShellConstants.IID_IShellView)
+                {
+                    IntPtr view = acquireView();
+                    if (view == IntPtr.Zero) return E_NOINTERFACE;
+                    try { return Marshal.QueryInterface(view, ref iid, out result); }
+                    finally { Marshal.Release(view); }
+                }
+                if (service != ShellConstants.SID_STopLevelBrowser && service != ShellConstants.IID_IShellBrowser)
+                    return E_NOINTERFACE;
+                IntPtr unknown = Marshal.GetIUnknownForObject(this);
+                try { return Marshal.QueryInterface(unknown, ref iid, out result); }
+                finally { Marshal.Release(unknown); }
             }
-            if (service != ShellConstants.SID_STopLevelBrowser && service != ShellConstants.IID_IShellBrowser)
-                return E_NOINTERFACE;
-            IntPtr unknown = Marshal.GetIUnknownForObject(this);
-            try { return Marshal.QueryInterface(unknown, ref iid, out result); }
-            finally { Marshal.Release(unknown); }
+            catch (Exception ex) { DiagnosticLog.Write("shell-view-service-query-failed", ex); return Marshal.GetHRForException(ex); }
         }
 
         public int GetWindow(out IntPtr hwnd) { hwnd = _hwnd; return !IsAvailable() ? E_FAIL : 0; }
@@ -201,8 +212,8 @@ namespace LeafTab.Services
             shellView = IntPtr.Zero;
             try
             {
-                if (!IsAvailable()) return E_FAIL;
-                shellView = _acquireView!();
+                if (!IsAvailable(out Func<IntPtr>? acquireView) || acquireView == null) return E_FAIL;
+                shellView = acquireView();
                 return shellView == IntPtr.Zero ? E_FAIL : 0;
             }
             catch (Exception ex) { DiagnosticLog.Write("shell-view-query-failed", ex); return Marshal.GetHRForException(ex); }

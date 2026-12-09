@@ -24,11 +24,12 @@ namespace LeafTab.RegressionTests
                 string[] paths = {
                     @"Directory\shell\open\command", @"Drive\shell\LeafTabOpen\command", @"Drive\shell\open\command",
                     @"Folder\shell\LeafTabOpen\command", @"Folder\shell\open\command", @"Folder\shell\explore\command",
-                    @"Folder\shell\opennewwindow\command",
+                    @"Folder\shell\opennewwindow\command", @"Folder\shell\opennewtab\command", @"Folder\shell\opennewprocess\command",
                     @"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\open\command",
                     @"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command",
                     @"CLSID\{8E4C7A29-3D51-4F82-9B14-6A5E20C91D73}\LocalServer32",
-                    @"CLSID\{8E4C7A29-3D51-4F82-9B14-6A5E20C91D74}\LocalServer32"
+                    @"CLSID\{8E4C7A29-3D51-4F82-9B14-6A5E20C91D74}\LocalServer32",
+                    @"CLSID\{1f849cce-2546-4b9f-b03e-4004781bdc40}\InprocServer32"
                 };
                 foreach (string path in paths)
                 {
@@ -93,6 +94,43 @@ namespace LeafTab.RegressionTests
                 Check(browser.QueryService(ref service, ref iid, out IntPtr result) == 0);
                 if (result != IntPtr.Zero) Marshal.Release(result);
                 Check(activated == 0);
+            });
+            Test("ShellSelectionBrowser enforces STA marshaling via StandardOleMarshalObject", () =>
+            {
+                Check(typeof(StandardOleMarshalObject).IsAssignableFrom(typeof(ShellSelectionBrowser)),
+                    "ShellSelectionBrowser must inherit StandardOleMarshalObject to avoid MTA COM races.");
+            });
+            Test("ExplorerLauncher bridge deploys DLL, backs up prior override, and restores cleanly", () => RegistrySandbox((classes, backup) =>
+            {
+                string clsidPath = classes + @"\CLSID\{1f849cce-2546-4b9f-b03e-4004781bdc40}";
+                using (var prior = Registry.CurrentUser.CreateSubKey(clsidPath + @"\InprocServer32"))
+                {
+                    prior.SetValue("", @"C:\ThirdParty\PriorBridge.dll");
+                    prior.SetValue("ThreadingModel", "Both");
+                }
+                Check(ShellIntegrationService.SetDefaultExplorerEnabledCore(true, Exe, classes, backup, false).Ok);
+                string? deployed = Read(clsidPath + @"\InprocServer32");
+                Check(!string.IsNullOrWhiteSpace(deployed) && File.Exists(deployed!), "Deployed ExplorerBridge DLL missing.");
+                Check(ShellIntegrationService.IsDefaultExplorerEnabledCore(classes, Exe));
+                Check(ShellIntegrationService.SetDefaultExplorerEnabledCore(false, Exe, classes, backup, false).Ok);
+                Check(Read(clsidPath + @"\InprocServer32") == @"C:\ThirdParty\PriorBridge.dll", "Prior ExplorerLauncher override not restored.");
+                using var restored = Registry.CurrentUser.OpenSubKey(clsidPath + @"\InprocServer32");
+                Check(string.Equals(restored?.GetValue("ThreadingModel") as string, "Both", StringComparison.Ordinal));
+            }));
+            Test("PidlManager.AreEquivalentFolder matches KnownFolder PIDL and filesystem PIDL", () =>
+            {
+                IntPtr knownDocs = PidlManager.CreateKnownFolderPidl(NativeMethods.FOLDERID_Documents);
+                IntPtr fsDocs = PidlManager.TryParseLocalOrShellFast(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+                try
+                {
+                    Check(knownDocs != IntPtr.Zero && fsDocs != IntPtr.Zero);
+                    Check(PidlManager.AreEquivalentFolder(knownDocs, fsDocs), "KnownFolder Documents PIDL should match filesystem Documents PIDL.");
+                }
+                finally
+                {
+                    PidlManager.Free(ref knownDocs);
+                    PidlManager.Free(ref fsDocs);
+                }
             });
         }
 

@@ -11,7 +11,32 @@ namespace LeafTab.Shared
         internal const string BackupRoot = @"Software\LeafTab\RegistryBackup";
         internal const string ExecuteClsid = "{8E4C7A29-3D51-4F82-9B14-6A5E20C91D73}";
         internal const string NewWindowClsid = "{8E4C7A29-3D51-4F82-9B14-6A5E20C91D74}";
+        internal const string ExplorerLauncherClsid = "{1f849cce-2546-4b9f-b03e-4004781bdc40}";
+        internal const string ExplorerBridgeFilePrefix = "LeafTabExplorerBridge";
         private const string ExplorerClsid = "{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
+
+        internal static bool IsOwnedExplorerBridgePath(string? dllPath, string exePath)
+        {
+            if (string.IsNullOrWhiteSpace(dllPath) || string.IsNullOrWhiteSpace(exePath)) return false;
+            try
+            {
+                string? dllDir = Path.GetDirectoryName(dllPath);
+                string? exeDir = Path.GetDirectoryName(exePath);
+                string fileName = Path.GetFileName(dllPath);
+                return PathsEqual(dllDir, exeDir) &&
+                       fileName.StartsWith(ExplorerBridgeFilePrefix, StringComparison.OrdinalIgnoreCase) &&
+                       fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        internal static bool OwnsExplorerLauncherBridge(string classes, string exe)
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(classes + @"\CLSID\" + ExplorerLauncherClsid + @"\InprocServer32");
+            if (key == null) return false;
+            return IsOwnedExplorerBridgePath(key.GetValue("") as string, exe) &&
+                   string.Equals(key.GetValue("ThreadingModel") as string, "Apartment", StringComparison.OrdinalIgnoreCase);
+        }
 
         internal static bool PathsEqual(string? a, string? b)
         {
@@ -85,6 +110,8 @@ namespace LeafTab.Shared
                 (@"Folder\shell\open\command", ExecuteClsid, "\"%V \""),
                 (@"Folder\shell\explore\command", ExecuteClsid, "\"%V \""),
                 (@"Folder\shell\opennewwindow\command", NewWindowClsid, "--new-window \"%V \""),
+                (@"Folder\shell\opennewtab\command", ExecuteClsid, "\"%V \""),
+                (@"Folder\shell\opennewprocess\command", NewWindowClsid, "--new-window \"%V \""),
                 (@"CLSID\" + ExplorerClsid + @"\shell\open\command", ExecuteClsid, "\"此电脑\""),
                 (@"CLSID\" + ExplorerClsid + @"\shell\opennewwindow\command", NewWindowClsid, "--new-window \"此电脑\"")
             })
@@ -101,13 +128,21 @@ namespace LeafTab.Shared
                 if (key?.GetValue("") != null && !OwnsCommand(path, exe, null, "--com-server") &&
                     (movedExe == null || !OwnsCommand(path, movedExe, null, "--com-server"))) return false;
             }
+            {
+                string bridgePath = classes + @"\CLSID\" + ExplorerLauncherClsid + @"\InprocServer32";
+                using var bridgeKey = Registry.CurrentUser.OpenSubKey(bridgePath);
+                string? bridgeDll = bridgeKey?.GetValue("") as string;
+                if (!string.IsNullOrWhiteSpace(bridgeDll) &&
+                    !IsOwnedExplorerBridgePath(bridgeDll, exe) &&
+                    (movedExe == null || !IsOwnedExplorerBridgePath(bridgeDll, movedExe))) return false;
+            }
             return true;
         }
 
         internal static bool HasReferencesToExecutable(string exe, string classes = ClassesRoot)
         {
             foreach (string parent in new[] { @"Directory\shell", @"Drive\shell", @"Folder\shell", @"Directory\Background\shell", @"CLSID\" + ExplorerClsid + @"\shell" })
-                foreach (string verb in new[] { "open", "explore", "opennewwindow", "LeafTabOpen", "OpenInLeafTab" })
+                foreach (string verb in new[] { "open", "explore", "opennewwindow", "opennewtab", "opennewprocess", "LeafTabOpen", "OpenInLeafTab" })
                 {
                     using var key = Registry.CurrentUser.OpenSubKey(classes + "\\" + parent + "\\" + verb + @"\command");
                     if (PathsEqual(CommandExecutable(key?.GetValue("") as string), exe)) return true;
@@ -117,13 +152,17 @@ namespace LeafTab.Shared
                 using var key = Registry.CurrentUser.OpenSubKey(classes + @"\CLSID\" + clsid + @"\LocalServer32");
                 if (PathsEqual(CommandExecutable(key?.GetValue("") as string), exe)) return true;
             }
+            using (var bridgeKey = Registry.CurrentUser.OpenSubKey(classes + @"\CLSID\" + ExplorerLauncherClsid + @"\InprocServer32"))
+            {
+                if (IsOwnedExplorerBridgePath(bridgeKey?.GetValue("") as string, exe)) return true;
+            }
             return false;
         }
 
         private static bool HasDelegateReferences(string exe, string classes, string clsid)
         {
             foreach (string parent in new[] { @"Directory\shell", @"Drive\shell", @"Folder\shell", @"CLSID\" + ExplorerClsid + @"\shell" })
-                foreach (string verb in new[] { "open", "explore", "opennewwindow", "LeafTabOpen" })
+                foreach (string verb in new[] { "open", "explore", "opennewwindow", "opennewtab", "opennewprocess", "LeafTabOpen" })
                 {
                     using var key = Registry.CurrentUser.OpenSubKey(classes + "\\" + parent + "\\" + verb + @"\command");
                     if (string.Equals(key?.GetValue("DelegateExecute") as string, clsid, StringComparison.OrdinalIgnoreCase) &&
@@ -139,6 +178,8 @@ namespace LeafTab.Shared
             RestoreVerb(classes + @"\Folder\shell", "open", backup + @"\FolderOpenCmd", exe, ExecuteClsid, "\"%V \"");
             RestoreVerb(classes + @"\Folder\shell", "explore", backup + @"\FolderExploreCmd", exe, ExecuteClsid, "\"%V \"");
             RestoreVerb(classes + @"\Folder\shell", "opennewwindow", backup + @"\FolderNewWinCmd", exe, NewWindowClsid, "--new-window \"%V \"");
+            RestoreVerb(classes + @"\Folder\shell", "opennewtab", backup + @"\FolderNewTabCmd", exe, ExecuteClsid, "\"%V \"");
+            RestoreVerb(classes + @"\Folder\shell", "opennewprocess", backup + @"\FolderNewProcCmd", exe, NewWindowClsid, "--new-window \"%V \"");
 
             RestoreDefaultVerb(classes + @"\Directory\shell", backup + @"\DirectoryShell", exe);
             RestoreDefaultVerb(classes + @"\Drive\shell", backup + @"\DriveShell", exe);
@@ -183,6 +224,8 @@ namespace LeafTab.Shared
                 }
                 DeleteIfEmpty(clsidPath);
             }
+
+            RestoreExplorerLauncherBridge(classes, backup + @"\ExplorerLauncherClsid", exe);
 
             if (string.Equals(classes, ClassesRoot, StringComparison.OrdinalIgnoreCase))
             {
@@ -258,6 +301,59 @@ namespace LeafTab.Shared
             DeleteIfEmpty(verb);
             DeleteIfEmpty(shell);
             if (restored) Registry.CurrentUser.DeleteSubKeyTree(backup, false);
+        }
+
+        private static void RestoreExplorerLauncherBridge(string classes, string backup, string exe)
+        {
+            string clsidPath = classes + @"\CLSID\" + ExplorerLauncherClsid;
+            string inprocPath = clsidPath + @"\InprocServer32";
+            using (var existingInproc = Registry.CurrentUser.OpenSubKey(inprocPath))
+            {
+                if (existingInproc == null || !IsOwnedExplorerBridgePath(existingInproc.GetValue("") as string, exe))
+                    return;
+            }
+
+            using var bak = Registry.CurrentUser.OpenSubKey(backup);
+            bool hadPriorInproc = bak != null && Convert.ToInt32(bak.GetValue("Captured", 0)) == 1 &&
+                                  Convert.ToInt32(bak.GetValue("InprocExisted", 0)) == 1;
+            using (var inproc = Registry.CurrentUser.OpenSubKey(inprocPath, true))
+            {
+                if (inproc != null)
+                {
+                    if (hadPriorInproc)
+                    {
+                        RestoreValue(inproc, bak!, "", "InprocHadDef", "InprocDef");
+                        RestoreValue(inproc, bak!, "ThreadingModel", "InprocHadModel", "InprocModel");
+                    }
+                    else
+                    {
+                        inproc.DeleteValue("", false);
+                        inproc.DeleteValue("ThreadingModel", false);
+                    }
+                    inproc.DeleteValue("LeafTabManaged", false);
+                }
+            }
+            DeleteIfEmpty(inprocPath);
+
+            using (var clsidKey = Registry.CurrentUser.OpenSubKey(clsidPath, true))
+            {
+                if (clsidKey != null)
+                {
+                    clsidKey.DeleteValue("LeafTabManaged", false);
+                    if (bak != null && Convert.ToInt32(bak.GetValue("Captured", 0)) == 1 &&
+                        Convert.ToInt32(bak.GetValue("KeyExisted", 0)) == 1)
+                    {
+                        RestoreValue(clsidKey, bak, "", "KeyHadDef", "KeyDef");
+                    }
+                    else
+                    {
+                        string? desc = clsidKey.GetValue("") as string;
+                        if (desc == "LeafTab Explorer Launcher Bridge") clsidKey.DeleteValue("", false);
+                    }
+                }
+            }
+            DeleteIfEmpty(clsidPath);
+            Registry.CurrentUser.DeleteSubKeyTree(backup, false);
         }
 
         private static void ClearOwnedCommand(string path)

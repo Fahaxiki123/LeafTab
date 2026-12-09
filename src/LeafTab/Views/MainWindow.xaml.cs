@@ -86,7 +86,7 @@ namespace LeafTab.Views
         private CancellationTokenSource? _addressParseCts;
         private CancellationTokenSource? _addressSuggestCts;
         private int _addressNavRequestId;
-        private readonly TaskCompletionSource<bool> _loadedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _loadedTcs = new TaskCompletionSource<bool>();
         private readonly bool _deferInitialFallbackTab;
         private ExplorerTabItem? _initialAutoFallbackTab;
         private DateTime _initialFallbackCreatedUtc = DateTime.MinValue;
@@ -750,6 +750,26 @@ namespace LeafTab.Views
             }));
         }
 
+        internal static void TryPreparseLocalTargetPidl(LaunchTargetItem item)
+        {
+            if (item == null || (item.PidlBytes != null && item.PidlBytes.Length > 0) || string.IsNullOrWhiteSpace(item.FolderOrAlias))
+                return;
+
+            string raw = item.FolderOrAlias.Trim().Trim('"');
+            if (raw.StartsWith(@"\\", StringComparison.Ordinal) &&
+                !raw.StartsWith(@"\\wsl", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            // Warm Shell namespace parsing on the target folder before Show() without blocking on network paths.
+            IntPtr pidl = PidlManager.TryParseLocalOrShellFast(raw);
+            if (pidl != IntPtr.Zero)
+            {
+                PidlManager.Free(ref pidl);
+            }
+        }
+
         public Task WaitUntilLoadedAsync() => _loadedTcs.Task;
 
         public void BringWindowToFront()
@@ -1084,6 +1104,44 @@ namespace LeafTab.Views
             delayTimer.Start();
         }
 
+        internal void ScheduleSilentStandbyPrewarm()
+        {
+            if (!_enableAutoPrewarm || _isClosingWindow || _prewarmedThisPcHost != null || _prewarmScheduled)
+                return;
+
+            _prewarmScheduled = true;
+            var timer = new DispatcherTimer(DispatcherPriority.ApplicationIdle)
+            {
+                Interval = TimeSpan.FromMilliseconds(600)
+            };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                _prewarmScheduled = false;
+                if (!_enableAutoPrewarm || _isClosingWindow || IsVisible || _tabs.Count > 0 || _prewarmedThisPcHost != null)
+                    return;
+
+                try
+                {
+                    ApplyTemplate();
+                    double w = Width >= MinWidth ? Width : 1160;
+                    double h = Height >= MinHeight ? Height : 760;
+                    Measure(new Size(w, h));
+                    Arrange(new Rect(0, 0, w, h));
+                    if (_cachedThisPcPidl == IntPtr.Zero)
+                    {
+                        _cachedThisPcPidl = PidlManager.CreateThisPcPidl();
+                    }
+                    HydrateBookmarkIconsDeferred();
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticLog.Write("silent-standby-prewarm-failed", ex);
+                }
+            };
+            timer.Start();
+        }
+
         internal void EnsurePrewarmedThisPcHostReady()
         {
             if (_isClosingWindow || _prewarmedThisPcHost != null)
@@ -1353,7 +1411,8 @@ namespace LeafTab.Views
                 return;
             }
             _shellViewRegistration.Update(new WindowInteropHelper(this).Handle, tab.CurrentPidl,
-                tab.BrowserHost.AcquireShellViewPointer, isEnabled: () => ShellIntegrationService.IsDefaultExplorerEnabled());
+                tab.BrowserHost.AcquireShellViewPointer, activate: BringWindowToFront,
+                isEnabled: () => ShellIntegrationService.IsDefaultExplorerEnabled());
         }
 
         private void PushClosedTabSnapshot(ExplorerTabItem tab)
@@ -2912,7 +2971,7 @@ namespace LeafTab.Views
             };
             menu.Items.Add(miOpenDiagLogs);
 
-            string appVer = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.6.10";
+            string appVer = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.0";
             var miAboutVer = new MenuItem
             {
                 Header = $"版本 LeafTab v{appVer} (x64)",

@@ -1076,6 +1076,7 @@ namespace LeafTab.Controls
 
             try
             {
+                bool parsedInNativeFolder = false;
                 if (active.GetCurrentView(ref iidFv, out pfv) == ShellConstants.S_OK && pfv != IntPtr.Zero)
                 {
                     fv = (IFolderView)Marshal.GetObjectForIUnknown(pfv);
@@ -1090,6 +1091,7 @@ namespace LeafTab.Controls
                             if (sf.ParseDisplayName(IntPtr.Zero, IntPtr.Zero, childFileName, ref eaten, out IntPtr childPidl, ref attrs) == ShellConstants.S_OK &&
                                 childPidl != IntPtr.Zero)
                             {
+                                parsedInNativeFolder = true;
                                 try
                                 {
                                     if (sv.SelectItem(childPidl, flags) == ShellConstants.S_OK &&
@@ -1108,7 +1110,15 @@ namespace LeafTab.Controls
                     }
                 }
 
-                // Fallback for virtual/aggregated views such as IResultsFolder (search results) or async enumeration
+                // In ordinary filesystem folders, if IShellFolder.ParseDisplayName succeeded but the view
+                // hasn't populated the item yet, let the retry loop wait instead of blocking the UI thread
+                // with an O(N) scan of up to 2,000 items via COM GetItem/GetDisplayName.
+                if (parsedInNativeFolder && !_isShowingSearchResults)
+                {
+                    return false;
+                }
+
+                // Fallback for virtual/aggregated views such as IResultsFolder (search results) or display-name matches
                 Guid iidFv2 = ShellConstants.IID_IFolderView2;
                 if (active.GetCurrentView(ref iidFv2, out IntPtr pfv2) == ShellConstants.S_OK && pfv2 != IntPtr.Zero)
                 {

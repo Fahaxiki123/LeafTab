@@ -1,3 +1,18 @@
+# LeafTab 0.7.0 发布验收（2026-12-09）
+
+- 正式版本主程序、安装器、清单、诊断标题、版本号兜底与回归断言统一为 `0.7.0`。干净 `Release | x64` 构建 `0` 警告、`0` 错误（自动编译原生 x64 `LeafTabExplorerBridge.dll` 并嵌入 `LeafTab.exe`）。
+- 6 套回归套件合计 `195` passed / `0` failed：常规回归 `151/151`、`--external-selection-native` `6/6`、`--search-navigation-native` `12/12`、`--search-history-native` `15/15`、`--window-search-native` `5/5`、`--focus-navigation-native` `6/6`；内置原生自检 `LeafTab.exe --self-test` 返回 `RESULT: PASS`（退出码 `0`）。
+- 实机端到端验证（Windows 11 25H2 Build 26200.9457）：
+  - 微信 `/select`、WPS `/n,/e,/select`、直接目录 `explorer.exe "<目录>"` 均通过 `CLSID_ExplorerLauncher` 桥接 DLL 前置拦截，原生 `CabinetWClass` 窗口创建数为 `0`；
+  - NGEN 预编译后完全冷启动（无后台进程 → 弹出前台）约 `505 ms`（优化前 `2,359 ms`），热驻留管道直达约 `5.7 ms`。
+- 构建产物及校验值：
+  - `LeafTab-v0.7.0-Setup-x64.exe`：`502,784` 字节（`491.0 KiB`），SHA-256 `e2e30572aa2bac05fb7dac4d522b1063efcfa95e7e50dc9fdc548c711e81f440`
+  - 内嵌主程序 `LeafTab.exe`：`747,520` 字节（`730.0 KiB`，GZip 压缩后 `384,052` 字节），SHA-256 `8a5b0032ab49af2534d2054125e38ff051e6190ca15424204c5526b9fd111562`
+  - 内嵌桥接模块 `LeafTabExplorerBridge.dll`：`198,656` 字节（`194.0 KiB`），SHA-256 `f083c2f14205db14cf1f58a4051193337c880061479ce132fde1faa987e608b6`
+- 范围边界：隔离测试桌面环境下未直接运行跨桌面 `--shell-selection-native`（已通过常规回归与真实默认桌面 `IShellWindows` 句柄核验 `StandardOleMarshalObject` 注册与 `OnNavigate`）；本轮未在 Windows 10 或多屏混合 DPI 环境下做实机复测，安装包未签名。
+
+---
+
 # LeafTab 0.6.10 发布验收（2026-11-21）
 
 - 正式版本主程序、安装器、清单、诊断标题与版本号兜底统一为 `0.6.10`。项目外隔离 `Release | x64` 构建 `0` 警告、`0` 错误。

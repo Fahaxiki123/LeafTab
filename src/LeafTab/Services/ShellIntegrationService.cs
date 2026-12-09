@@ -1,8 +1,10 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using LeafTab.Interop;
@@ -193,10 +195,13 @@ namespace LeafTab.Services
                 }
                 return HasExpectedCommand(classesRoot, @"Folder\shell\explore\command", expectedExePath, "\"%V \"", LeafTabExecuteClsidString) &&
                        HasExpectedCommand(classesRoot, @"Folder\shell\opennewwindow\command", expectedExePath, "--new-window \"%V \"", LeafTabNewWindowExecuteClsidString) &&
+                       HasExpectedCommand(classesRoot, @"Folder\shell\opennewtab\command", expectedExePath, "\"%V \"", LeafTabExecuteClsidString) &&
+                       HasExpectedCommand(classesRoot, @"Folder\shell\opennewprocess\command", expectedExePath, "--new-window \"%V \"", LeafTabNewWindowExecuteClsidString) &&
                        HasExpectedCommand(classesRoot, $@"CLSID\{WinExplorerClsidKeyName}\shell\open\command", expectedExePath, "\"此电脑\"", LeafTabExecuteClsidString) &&
                        HasExpectedCommand(classesRoot, $@"CLSID\{WinExplorerClsidKeyName}\shell\opennewwindow\command", expectedExePath, "--new-window \"此电脑\"", LeafTabNewWindowExecuteClsidString) &&
                        HasExpectedCommand(classesRoot, $@"CLSID\{LeafTabExecuteClsidString}\LocalServer32", expectedExePath, "--com-server", null) &&
-                       HasExpectedCommand(classesRoot, $@"CLSID\{LeafTabNewWindowExecuteClsidString}\LocalServer32", expectedExePath, "--com-server", null);
+                       HasExpectedCommand(classesRoot, $@"CLSID\{LeafTabNewWindowExecuteClsidString}\LocalServer32", expectedExePath, "--com-server", null) &&
+                       ShellAssociationRecovery.OwnsExplorerLauncherBridge(classesRoot, expectedExePath);
             }
             catch
             {
@@ -300,6 +305,18 @@ namespace LeafTab.Services
                         $@"{backupRoot}\FolderNewWinCmd",
                         folderNewWinCmdVal,
                         LeafTabNewWindowExecuteClsidString);
+                    ApplyExplicitVerbCommandWithBackup(
+                        $@"{classesRoot}\Folder\shell",
+                        "opennewtab",
+                        $@"{backupRoot}\FolderNewTabCmd",
+                        folderCmdVal,
+                        LeafTabExecuteClsidString);
+                    ApplyExplicitVerbCommandWithBackup(
+                        $@"{classesRoot}\Folder\shell",
+                        "opennewprocess",
+                        $@"{backupRoot}\FolderNewProcCmd",
+                        folderNewWinCmdVal,
+                        LeafTabNewWindowExecuteClsidString);
 
                     // 3. Backup & apply Win+E / New File Explorer Window CLSID
                     ApplyWinExplorerClsidWithBackup(
@@ -307,6 +324,15 @@ namespace LeafTab.Services
                         $@"{backupRoot}\WinExplorerClsid",
                         thisPcCmdVal,
                         thisPcNewWinCmdVal);
+
+                    // 3b. Deploy native ExplorerLauncher COM bridge DLL and register CLSID_ExplorerLauncher
+                    //     so direct `explorer.exe /select` & `explorer.exe <folder>` calls route directly
+                    //     to LeafTab before Explorer creates any CabinetWClass window.
+                    string bridgeDllPath = DeployExplorerBridgeDll(exePath);
+                    ApplyExplorerLauncherBridgeWithBackup(
+                        $@"{classesRoot}\CLSID\{ShellAssociationRecovery.ExplorerLauncherClsid}",
+                        $@"{backupRoot}\ExplorerLauncherClsid",
+                        bridgeDllPath);
 
                     // 4. Register login background warm-standby only when operating on real HKCU Classes (never in self-test sandbox)
                     if (string.Equals(classesRoot, DefaultClassesRoot, StringComparison.OrdinalIgnoreCase))
@@ -318,7 +344,7 @@ namespace LeafTab.Services
                         NotifyShellAssociationsChanged();
 
                     NotifyDefaultExplorerChanged(classesRoot);
-                    return (true, "已设为默认资源管理器（已接管文件夹、此电脑、任务栏入口与 Win+E；卸载软件时将自动恢复系统默认）");
+                    return (true, "已设为默认资源管理器（已全面接管文件夹、此电脑、Win+E 与 explorer.exe /select；卸载时将自动恢复系统默认）");
                 }
                 else
                 {
@@ -396,7 +422,10 @@ namespace LeafTab.Services
                 string expectedFolderCmd = $"\"{effectiveExe}\" \"%V \"";
                 string expectedComCmd = $"\"{effectiveExe}\" --com-server";
 
+                bool bridgeUpToDate = IsDeployedExplorerBridgeUpToDate(classesRoot, effectiveExe);
+
                 if (!IsDefaultExplorerEnabledCore(classesRoot, effectiveExe) ||
+                    !bridgeUpToDate ||
                     !string.Equals(curSrv, expectedComCmd, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(curNewWinSrv, expectedComCmd, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(curVerbCmd, expectedFolderCmd, StringComparison.OrdinalIgnoreCase) ||
@@ -640,6 +669,232 @@ namespace LeafTab.Services
                     newWinCmd.SetValue("DelegateExecute", LeafTabNewWindowExecuteClsidString, RegistryValueKind.String);
                     newWinCmd.SetValue("LeafTabManaged", "1", RegistryValueKind.String);
                 }
+            }
+        }
+
+        private const string ExplorerBridgeResourceName = "LeafTab.ExplorerBridge.dll.gz";
+        private const string ExplorerBridgeDigestResourceName = "LeafTab.ExplorerBridge.dll.sha256";
+
+        private static string? ReadEmbeddedBridgeSha256()
+        {
+            using Stream? s = typeof(ShellIntegrationService).Assembly.GetManifestResourceStream(ExplorerBridgeDigestResourceName);
+            if (s == null) return null;
+            using var reader = new StreamReader(s, Encoding.UTF8);
+            return reader.ReadToEnd().Trim().ToLowerInvariant();
+        }
+
+        private static string? ComputeFileSha256Hex(string filePath)
+        {
+            try
+            {
+                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var sha = SHA256.Create();
+                return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool IsDeployedExplorerBridgeUpToDate(string classesRoot, string effectiveExe)
+        {
+            using RegistryKey? inproc = Registry.CurrentUser.OpenSubKey($@"{classesRoot}\CLSID\{ShellAssociationRecovery.ExplorerLauncherClsid}\InprocServer32");
+            string? dllPath = inproc?.GetValue(null) as string;
+            if (string.IsNullOrWhiteSpace(dllPath) || !ShellAssociationRecovery.IsOwnedExplorerBridgePath(dllPath, effectiveExe) || !File.Exists(dllPath))
+                return false;
+            string? expectedSha = ReadEmbeddedBridgeSha256();
+            if (string.IsNullOrWhiteSpace(expectedSha))
+                return true;
+            return string.Equals(ComputeFileSha256Hex(dllPath!), expectedSha, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string DeployExplorerBridgeDll(string targetExePath)
+        {
+            string? targetDir = Path.GetDirectoryName(Path.GetFullPath(targetExePath));
+            if (string.IsNullOrWhiteSpace(targetDir))
+                throw new InvalidOperationException("无法确定 LeafTab 安装目录。");
+
+            Directory.CreateDirectory(targetDir!);
+
+            string expectedSha = ReadEmbeddedBridgeSha256()
+                ?? throw new InvalidOperationException("程序缺少内置的 LeafTabExplorerBridge.dll 校验信息。");
+
+            string primaryPath = Path.Combine(targetDir!, ShellAssociationRecovery.ExplorerBridgeFilePrefix + ".dll");
+            if (File.Exists(primaryPath) &&
+                string.Equals(ComputeFileSha256Hex(primaryPath), expectedSha, StringComparison.OrdinalIgnoreCase))
+            {
+                TryPruneStaleExplorerBridgeFiles(targetDir!, primaryPath);
+                return primaryPath;
+            }
+
+            using Stream? gzStream = typeof(ShellIntegrationService).Assembly.GetManifestResourceStream(ExplorerBridgeResourceName);
+            if (gzStream == null)
+                throw new InvalidOperationException("程序缺少内置的 LeafTabExplorerBridge.dll 组件资源。");
+
+            string tempPath = Path.Combine(targetDir!, $"{ShellAssociationRecovery.ExplorerBridgeFilePrefix}.{Guid.NewGuid():N}.tmp");
+            try
+            {
+                using (var gz = new GZipStream(gzStream, CompressionMode.Decompress))
+                using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    gz.CopyTo(fs);
+                    fs.Flush(flushToDisk: true);
+                }
+
+                byte[] mz = new byte[2];
+                using (var check = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (check.Read(mz, 0, 2) != 2 || mz[0] != (byte)'M' || mz[1] != (byte)'Z')
+                        throw new InvalidDataException("释放的 ExplorerBridge DLL 文件头无效。");
+                }
+
+                string? actualSha = ComputeFileSha256Hex(tempPath);
+                if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("释放的 ExplorerBridge DLL SHA-256 校验失败。");
+
+                try
+                {
+                    if (File.Exists(primaryPath))
+                        File.Replace(tempPath, primaryPath, null, ignoreMetadataErrors: true);
+                    else
+                        File.Move(tempPath, primaryPath);
+                    TryPruneStaleExplorerBridgeFiles(targetDir!, primaryPath);
+                    return primaryPath;
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    // An already-running explorer.exe may hold a lock on the primary DLL; deploy side-by-side by hash.
+                    string shortHash = expectedSha.Length >= 8 ? expectedSha.Substring(0, 8) : expectedSha;
+                    string versionedPath = Path.Combine(targetDir!, $"{ShellAssociationRecovery.ExplorerBridgeFilePrefix}.{shortHash}.dll");
+                    if (File.Exists(versionedPath) &&
+                        string.Equals(ComputeFileSha256Hex(versionedPath), expectedSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(tempPath); } catch { }
+                    }
+                    else
+                    {
+                        if (File.Exists(versionedPath))
+                            File.Replace(tempPath, versionedPath, null, ignoreMetadataErrors: true);
+                        else
+                            File.Move(tempPath, versionedPath);
+                    }
+                    TryPruneStaleExplorerBridgeFiles(targetDir!, versionedPath);
+                    return versionedPath;
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
+        }
+
+        private static void TryPruneStaleExplorerBridgeFiles(string directory, string activePath)
+        {
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(directory, ShellAssociationRecovery.ExplorerBridgeFilePrefix + "*.dll"))
+                {
+                    if (ShellAssociationRecovery.PathsEqual(file, activePath)) continue;
+                    try { File.Delete(file); } catch { }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void ApplyExplorerLauncherBridgeWithBackup(
+            string clsidKeyPath,
+            string backupSlotPath,
+            string bridgeDllPath)
+        {
+            bool alreadyOwned = false;
+            bool keyExisted = false;
+            bool inprocExisted = false;
+
+            using (RegistryKey? existing = Registry.CurrentUser.OpenSubKey(clsidKeyPath))
+            {
+                if (existing != null)
+                {
+                    keyExisted = true;
+                    if (string.Equals(existing.GetValue("LeafTabManaged") as string, "1", StringComparison.Ordinal))
+                    {
+                        alreadyOwned = true;
+                    }
+                    using RegistryKey? existingInproc = existing.OpenSubKey("InprocServer32");
+                    if (existingInproc != null)
+                    {
+                        inprocExisted = true;
+                        if (string.Equals(existingInproc.GetValue("LeafTabManaged") as string, "1", StringComparison.Ordinal))
+                        {
+                            alreadyOwned = true;
+                        }
+                    }
+                }
+            }
+
+            if (!alreadyOwned)
+            {
+                using RegistryKey bak = Registry.CurrentUser.CreateSubKey(backupSlotPath);
+                bak.SetValue("Captured", 1, RegistryValueKind.DWord);
+                bak.SetValue("KeyExisted", keyExisted ? 1 : 0, RegistryValueKind.DWord);
+                bak.SetValue("InprocExisted", inprocExisted ? 1 : 0, RegistryValueKind.DWord);
+
+                using (RegistryKey? existing = Registry.CurrentUser.OpenSubKey(clsidKeyPath))
+                {
+                    object? keyDef = existing?.GetValue(null, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (existing != null && keyDef != null)
+                    {
+                        RegistryValueKind kind = existing.GetValueKind(string.Empty);
+                        bak.SetValue("KeyHadDef", 1, RegistryValueKind.DWord);
+                        bak.SetValue("KeyDef", keyDef, kind);
+                        bak.SetValue("KeyDefKind", (int)kind, RegistryValueKind.DWord);
+                    }
+                    else
+                    {
+                        bak.SetValue("KeyHadDef", 0, RegistryValueKind.DWord);
+                    }
+
+                    using RegistryKey? inproc = existing?.OpenSubKey("InprocServer32");
+                    object? inprocDef = inproc?.GetValue(null, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (inproc != null && inprocDef != null)
+                    {
+                        RegistryValueKind kind = inproc.GetValueKind(string.Empty);
+                        bak.SetValue("InprocHadDef", 1, RegistryValueKind.DWord);
+                        bak.SetValue("InprocDef", inprocDef, kind);
+                        bak.SetValue("InprocDefKind", (int)kind, RegistryValueKind.DWord);
+                    }
+                    else
+                    {
+                        bak.SetValue("InprocHadDef", 0, RegistryValueKind.DWord);
+                    }
+
+                    object? model = inproc?.GetValue("ThreadingModel", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (inproc != null && model != null)
+                    {
+                        RegistryValueKind kind = inproc.GetValueKind("ThreadingModel");
+                        bak.SetValue("InprocHadModel", 1, RegistryValueKind.DWord);
+                        bak.SetValue("InprocModel", model, kind);
+                        bak.SetValue("InprocModelKind", (int)kind, RegistryValueKind.DWord);
+                    }
+                    else
+                    {
+                        bak.SetValue("InprocHadModel", 0, RegistryValueKind.DWord);
+                    }
+                }
+            }
+
+            using (RegistryKey root = Registry.CurrentUser.CreateSubKey(clsidKeyPath))
+            {
+                root.SetValue(null, "LeafTab Explorer Launcher Bridge", RegistryValueKind.String);
+                root.SetValue("LeafTabManaged", "1", RegistryValueKind.String);
+
+                using RegistryKey inproc = root.CreateSubKey("InprocServer32");
+                inproc.SetValue(null, bridgeDllPath, RegistryValueKind.String);
+                inproc.SetValue("ThreadingModel", "Apartment", RegistryValueKind.String);
+                inproc.SetValue("LeafTabManaged", "1", RegistryValueKind.String);
             }
         }
 

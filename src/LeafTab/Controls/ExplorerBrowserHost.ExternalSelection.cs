@@ -51,7 +51,7 @@ namespace LeafTab.Controls
         internal bool IsFolderNavigationComplete(IntPtr expectedPidl) =>
             !_isDestroyed && !_externalNavigationPending && !_externalNavigationFailed && !_isShowingSearchResults &&
             expectedPidl != IntPtr.Zero && _externalCompletedPidl != IntPtr.Zero &&
-            PidlManager.AreEqual(_externalCompletedPidl, expectedPidl);
+            PidlManager.AreEquivalentFolder(_externalCompletedPidl, expectedPidl);
 
         internal bool HasRequestedDifferentFolder(IntPtr expectedPidl) =>
             _externalPendingPidl != IntPtr.Zero && !PidlManager.AreEqual(_externalPendingPidl, expectedPidl);
@@ -59,20 +59,57 @@ namespace LeafTab.Controls
         internal async Task<bool> WaitForFolderNavigationAsync(IntPtr expectedPidl, int timeoutMs = 5000,
             CancellationToken cancellationToken = default)
         {
-            if (expectedPidl == IntPtr.Zero) return false;
+            if (expectedPidl == IntPtr.Zero || _isDestroyed || cancellationToken.IsCancellationRequested) return false;
+            if (_externalNavigationFailed) return false;
+            if (IsFolderNavigationComplete(expectedPidl)) return true;
+
             int initialSerial = _externalNavigationSerial;
-            var timer = Stopwatch.StartNew();
-            while (!_isDestroyed && !cancellationToken.IsCancellationRequested && timer.ElapsedMilliseconds <= timeoutMs)
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            void Evaluate()
             {
-                if (_externalNavigationFailed) return false;
+                if (_isDestroyed || _externalNavigationFailed || cancellationToken.IsCancellationRequested)
+                {
+                    tcs.TrySetResult(false);
+                    return;
+                }
                 if (IsFolderNavigationComplete(expectedPidl))
-                    return true;
+                {
+                    tcs.TrySetResult(true);
+                    return;
+                }
                 if (_externalNavigationSerial != initialSerial &&
-                    (_externalPendingPidl == IntPtr.Zero || !PidlManager.AreEqual(_externalPendingPidl, expectedPidl)))
-                    return false; // The user or a newer request navigated somewhere else.
-                await Task.Delay(60).ConfigureAwait(true);
+                    (_externalPendingPidl == IntPtr.Zero || !PidlManager.AreEquivalentFolder(_externalPendingPidl, expectedPidl)))
+                {
+                    tcs.TrySetResult(false);
+                }
             }
-            return false;
+
+            EventHandler<NavigationCompletedEventArgs> onCompleted = (_, _) => Evaluate();
+            EventHandler<string> onFailed = (_, _) => Evaluate();
+            EventHandler onStarting = (_, _) => Evaluate();
+
+            NavigationCompleted += onCompleted;
+            NavigationFailed += onFailed;
+            NavigationStarting += onStarting;
+            using var cancelReg = cancellationToken.Register(() => tcs.TrySetResult(false));
+            try
+            {
+                Evaluate();
+                if (tcs.Task.IsCompleted) return tcs.Task.Result;
+                Task finished = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs, cancellationToken)).ConfigureAwait(true);
+                return finished == tcs.Task && tcs.Task.Result;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            finally
+            {
+                NavigationCompleted -= onCompleted;
+                NavigationFailed -= onFailed;
+                NavigationStarting -= onStarting;
+            }
         }
 
         public async Task<bool> SelectChildItemsWhenReadyAsync(IEnumerable<string> childFileNames,
@@ -112,8 +149,14 @@ namespace LeafTab.Controls
                             return true;
                         }
                     }
-                    await Task.Delay(80).ConfigureAwait(true);
+                    long elapsed = timer.ElapsedMilliseconds;
+                    int delayMs = elapsed < 240 ? 20 : (elapsed < 1000 ? 50 : 80);
+                    await Task.Delay(delayMs, cancellationToken).ConfigureAwait(true);
                 }
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
                 return false;
             }
             finally { ViewInteractionOccurred -= cancelForInteraction; }

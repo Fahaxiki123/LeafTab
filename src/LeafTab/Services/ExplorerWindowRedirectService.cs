@@ -24,6 +24,7 @@ namespace LeafTab.Services
     {
         private const uint EventObjectDestroy = 0x8001;
         private const uint EventObjectShow = 0x8002;
+        private const uint WmClose = 0x0010;
         private const int MaxPendingWindows = 32;
         private const int DiscoveryTimeoutMs = 20000;
         private readonly Func<LaunchActionRequest, Task<bool>> _onRedirect;
@@ -78,11 +79,11 @@ namespace LeafTab.Services
                     return;
                 }
                 // Capture baseline after installing the hook, before dispatching queued events.
-                // This intentionally excludes windows already being created during startup too.
-                EnumWindows((hwnd, _) => { if (IsExplorerWindowClass(hwnd)) _excluded.Add(hwnd); return true; }, IntPtr.Zero);
-                _timer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+                // Filter to visible windows so hidden Win11 25H2 preloaded CabinetWClass hosts are never permanently excluded.
+                EnumWindows((hwnd, _) => { if (IsWindowVisible(hwnd) && IsExplorerWindowClass(hwnd)) _excluded.Add(hwnd); return true; }, IntPtr.Zero);
+                _timer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher)
                 {
-                    Interval = TimeSpan.FromMilliseconds(150)
+                    Interval = TimeSpan.FromMilliseconds(50)
                 };
                 _timer.Tick += OnTick;
                 _started = true;
@@ -147,7 +148,7 @@ namespace LeafTab.Services
                     DiagnosticLog.Write("explorer-redirect-minimized-preserved");
                     continue;
                 }
-                if (candidate.Age.ElapsedMilliseconds < 450 || !IsWindowVisible(candidate.Hwnd)) continue;
+                if (candidate.Age.ElapsedMilliseconds < 150 || !IsWindowVisible(candidate.Hwnd)) continue;
                 object? browser = null;
                 try
                 {
@@ -164,7 +165,7 @@ namespace LeafTab.Services
                     // Shell sets selection after displaying the window. Wait for a stable result,
                     // with extra settling time for a plain open that initially has no selection.
                     long stableFor = candidate.Age.ElapsedMilliseconds - candidate.StableSince;
-                    int settle = snapshot.SelectedItemNames.Count == 0 ? 650 : 300;
+                    int settle = snapshot.SelectedItemNames.Count == 0 ? 300 : 120;
                     if (stableFor < settle) continue;
                     if (GetForegroundWindow() != candidate.Hwnd)
                     {
@@ -194,7 +195,11 @@ namespace LeafTab.Services
                 // A failed target navigation or selection always leaves the original available.
                 if (!delivered) { DiagnosticLog.Write("explorer-redirect-delivery-rejected"); return; }
                 if (_disposed || !_isEnabled() || !IsWindow(candidate.Hwnd) ||
-                    !TryGetExplorerProcess(candidate.Hwnd, out uint pid) || pid != candidate.ProcessId) return;
+                    !TryGetExplorerProcess(candidate.Hwnd, out uint pid) || pid != candidate.ProcessId)
+                {
+                    DiagnosticLog.Write("explorer-redirect-source-invalidated");
+                    return;
+                }
                 ExplorerRedirectSnapshot? current = ReadSnapshot(browser);
                 if (current == null || !snapshot.SameLocationAndSelection(current))
                 {
@@ -202,9 +207,31 @@ namespace LeafTab.Services
                     return;
                 }
                 object? stillSingle = FindSingleBrowser(candidate.Hwnd);
-                if (stillSingle == null) return;
+                if (stillSingle == null)
+                {
+                    DiagnosticLog.Write("explorer-redirect-source-multitab");
+                    return;
+                }
                 ReleaseCom(stillSingle);
                 Call(browser, "Quit");
+                // Win11 multi-tab XAML Explorer can return S_OK from IWebBrowser2::Quit without destroying the top-level window.
+                if (await WaitUntilWindowClosedAsync(candidate.Hwnd, 180))
+                {
+                    DiagnosticLog.Write("explorer-window-redirected");
+                    return;
+                }
+                if (IsWindow(candidate.Hwnd) && TryGetExplorerProcess(candidate.Hwnd, out uint postPid) && postPid == candidate.ProcessId)
+                {
+                    object? postSingle = FindSingleBrowser(candidate.Hwnd);
+                    if (postSingle != null)
+                    {
+                        ReleaseCom(postSingle);
+                        PostMessageW(candidate.Hwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+                        bool closedAfterWmClose = await WaitUntilWindowClosedAsync(candidate.Hwnd, 250);
+                        DiagnosticLog.Write(closedAfterWmClose ? "explorer-window-quit-fallback-wmclose" : "explorer-window-quit-still-alive");
+                        return;
+                    }
+                }
                 DiagnosticLog.Write("explorer-window-redirected");
             }
             catch (Exception ex) { DiagnosticLog.Write("explorer-redirect-delivery-failed", ex); }
@@ -214,6 +241,17 @@ namespace LeafTab.Services
                 _pending.Remove(candidate.Hwnd);
                 StopTimerWhenIdle();
             }
+        }
+
+        private static async Task<bool> WaitUntilWindowClosedAsync(IntPtr hwnd, int timeoutMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                if (!IsWindow(hwnd) || !IsWindowVisible(hwnd)) return true;
+                await Task.Delay(30);
+            }
+            return !IsWindow(hwnd) || !IsWindowVisible(hwnd);
         }
 
         private void StopTimerWhenIdle()
@@ -362,6 +400,7 @@ namespace LeafTab.Services
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     }
 
     internal sealed class ExplorerRedirectSnapshot

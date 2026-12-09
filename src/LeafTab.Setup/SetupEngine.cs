@@ -43,7 +43,7 @@ namespace LeafTab.Setup
 
     internal static class SetupEngine
     {
-        public const string AppVersion = "0.6.10";
+        public const string AppVersion = "0.7.0";
         public const string PayloadResourceName = "LeafTab.Payload.gz";
         public const string UninstallRegistryKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeafTab";
         public const string ShortcutFileName = "LeafTab（一叶）.lnk";
@@ -307,6 +307,15 @@ namespace LeafTab.Setup
                 }
                 env.FaultAfterStep?.Invoke("uninstall-registry");
 
+                // Best-effort NGEN native image precompilation when running elevated on a real install
+                // (dramatically reduces .NET Framework 4.8 cold-start JIT latency; skipped gracefully if non-admin or in test sandbox).
+                if (!env.SkipProcessStop &&
+                    string.Equals(env.ClassesRoot, ShellAssociationRecovery.ClassesRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    progress?.Invoke(92, "正在优化原生启动速度…");
+                    await Task.Run(() => TryRunNgenBestEffort("install", targetExePath));
+                }
+
                 progress?.Invoke(100, "LeafTab（一叶）v" + AppVersion + " 安装完成！");
 
                 if (opts.LaunchAfterInstall)
@@ -416,6 +425,8 @@ namespace LeafTab.Setup
                     if (opts.RegisterUninstaller && PathsEqual(GetRegisteredInstallDirectory() ?? string.Empty, installDir))
                         Registry.CurrentUser.DeleteSubKeyTree(UninstallRegistryKeyPath, throwOnMissingSubKey: false);
                     TryDeleteFile(targetExePath + ".previous");
+                    CleanupExplorerBridgeFiles(installDir, allowDelayUntilReboot: true);
+                    TryRunNgenBestEffort("uninstall", targetExePath);
                     if (!PathsEqual(selfExe, uninstallExePath))
                     {
                         TryDeleteFile(uninstallExePath);
@@ -666,9 +677,12 @@ namespace LeafTab.Setup
                 classesRoot + @"\Folder\shell\open",
                 classesRoot + @"\Folder\shell\explore",
                 classesRoot + @"\Folder\shell\opennewwindow",
+                classesRoot + @"\Folder\shell\opennewtab",
+                classesRoot + @"\Folder\shell\opennewprocess",
                 classesRoot + @"\Folder\shell\LeafTabOpen",
                 classesRoot + @"\CLSID\" + ShellAssociationRecovery.ExecuteClsid,
                 classesRoot + @"\CLSID\" + ShellAssociationRecovery.NewWindowClsid,
+                classesRoot + @"\CLSID\" + ShellAssociationRecovery.ExplorerLauncherClsid,
                 classesRoot + @"\CLSID\" + WinExplorerClsid,
                 backupRoot
             };
@@ -1188,12 +1202,82 @@ namespace LeafTab.Setup
                 }
             }
 
-            // 5. Remove newly created empty installation directories (deepest first)
+            // 5. Clean up ExplorerBridge DLLs created during a failed fresh install, then remove newly created empty directories
+            if (!hadPreviousTargetExe && !string.IsNullOrWhiteSpace(targetExePath))
+            {
+                string? installDir = Path.GetDirectoryName(targetExePath);
+                if (!string.IsNullOrWhiteSpace(installDir))
+                    CleanupExplorerBridgeFiles(installDir!, allowDelayUntilReboot: false);
+            }
             foreach (string dir in createdDirs)
             {
                 TryRemoveDirectoryIfEmpty(dir);
             }
         }
+
+        private static void CleanupExplorerBridgeFiles(string installDir, bool allowDelayUntilReboot)
+        {
+            try
+            {
+                if (!Directory.Exists(installDir)) return;
+                foreach (string file in Directory.EnumerateFiles(installDir, ShellAssociationRecovery.ExplorerBridgeFilePrefix + "*.dll"))
+                {
+                    try
+                    {
+                        File.Delete(file);
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        if (allowDelayUntilReboot)
+                        {
+                            try { MoveFileExW(file, null, MOVEFILE_DELAY_UNTIL_REBOOT); } catch { }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void TryRunNgenBestEffort(string verb, string targetExePath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(targetExePath) ||
+                    targetExePath.IndexOf("\\Temp\\", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return;
+
+                using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+                var principal = new System.Security.Principal.WindowsPrincipal(identity);
+                if (!principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
+                    return;
+
+                string ngenPath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                    "Microsoft.NET", "Framework64", "v4.0.30319", "ngen.exe");
+                if (!File.Exists(ngenPath))
+                    return;
+
+                using Process? p = Process.Start(new ProcessStartInfo
+                {
+                    FileName = ngenPath,
+                    Arguments = $"{verb} \"{targetExePath}\" /nologo /silent",
+                    WorkingDirectory = Path.GetDirectoryName(targetExePath) ?? Environment.SystemDirectory,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                });
+                p?.WaitForExit(15000);
+            }
+            catch
+            {
+            }
+        }
+
+        private const uint MOVEFILE_DELAY_UNTIL_REBOOT = 0x00000004;
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileExW(string lpExistingFileName, string? lpNewFileName, uint dwFlags);
 
         private static void WriteUninstallRegistry(
             string installDir,

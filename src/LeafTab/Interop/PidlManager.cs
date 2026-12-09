@@ -109,6 +109,32 @@ namespace LeafTab.Interop
             return NativeMethods.ILIsEqual(a, b);
         }
 
+        public static string? TryGetFileSystemPath(IntPtr pidl)
+        {
+            if (pidl == IntPtr.Zero) return null;
+            Guid iidShellItem = ShellConstants.IID_IShellItem;
+            if (NativeMethods.SHCreateItemFromIDList(pidl, ref iidShellItem, out IShellItem item) != ShellConstants.S_OK || item == null)
+                return null;
+            try
+            {
+                string? fsPath = GetShellItemString(item, SIGDN.SIGDN_FILESYSPATH);
+                return string.IsNullOrWhiteSpace(fsPath) ? null : fsPath;
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(item);
+            }
+        }
+
+        public static bool AreEquivalentFolder(IntPtr a, IntPtr b)
+        {
+            if (AreEqual(a, b)) return true;
+            string? pathA = TryGetFileSystemPath(a);
+            if (string.IsNullOrWhiteSpace(pathA)) return false;
+            string? pathB = TryGetFileSystemPath(b);
+            return LeafTab.Shared.ShellAssociationRecovery.PathsEqual(pathA, pathB);
+        }
+
         /// <summary>
         /// Copies an unmanaged PIDL into a GC-managed byte[] so UI models (breadcrumbs, history, closed tabs)
         /// never hold unmanaged CoTaskMem pointers.

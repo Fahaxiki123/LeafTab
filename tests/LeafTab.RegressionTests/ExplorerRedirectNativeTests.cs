@@ -108,9 +108,12 @@ namespace LeafTab.RegressionTests
 
         private static void LaunchFixtureExplorer(string folder)
         {
-            using Process? process = Process.Start(new ProcessStartInfo(
+            var psi = new ProcessStartInfo(
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-                "/select,\"" + Path.Combine(folder, "定位,目标.txt") + "\"") { UseShellExecute = false });
+                "/select,\"" + Path.Combine(folder, "定位,目标.txt") + "\"") { UseShellExecute = false };
+            // Explicitly bypass the pre-launch CLSID_ExplorerLauncher bridge so this native suite tests the fallback window redirector.
+            psi.EnvironmentVariables["LEAFTAB_BYPASS_EXPLORER_BRIDGE"] = "1";
+            using Process? process = Process.Start(psi);
             Console.WriteLine("WAIT_FOREGROUND: " + Path.GetFileName(folder) + " | " + folder);
         }
 
