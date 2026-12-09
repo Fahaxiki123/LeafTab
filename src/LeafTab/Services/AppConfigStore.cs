@@ -102,6 +102,29 @@ namespace LeafTab.Services
             _config.IsMaximized = maximized;
         }
 
+        internal void UpdateAutoCheckForUpdates(bool enabled)
+        {
+            bool changed = _config.AutoCheckForUpdates != enabled;
+            _config.AutoCheckForUpdates = enabled;
+            Flush();
+            if (changed) Changed?.Invoke(this, EventArgs.Empty);
+        }
+
+        internal void UpdateSkippedUpdateVersion(string? version)
+        {
+            string? normalized = string.IsNullOrWhiteSpace(version) ? null : version!.Trim();
+            bool changed = !string.Equals(_config.SkippedUpdateVersion, normalized, StringComparison.OrdinalIgnoreCase);
+            _config.SkippedUpdateVersion = normalized;
+            Flush();
+            if (changed) Changed?.Invoke(this, EventArgs.Empty);
+        }
+
+        internal void UpdateLastUpdateCheckUtc(DateTimeOffset utcNow)
+        {
+            _config.LastUpdateCheckUtc = utcNow.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+            Flush();
+        }
+
         internal void ScheduleSave() { _timer.Stop(); _timer.Start(); }
 
         internal bool Flush()

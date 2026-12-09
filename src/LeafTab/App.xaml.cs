@@ -14,6 +14,7 @@ using LeafTab.Interop;
 using LeafTab.Models;
 using LeafTab.Services;
 using LeafTab.Shared;
+using LeafTab.ViewModels;
 using LeafTab.Views;
 
 namespace LeafTab
@@ -93,14 +94,26 @@ namespace LeafTab
         private bool _isPrimaryInstance;
         private volatile bool _shellInterceptionEnabled;
         private bool _isSelfTest;
+        private bool _isUiPreview;
         private bool _isShuttingDownAll;
         private DispatcherTimer? _comRelayIdleTimer;
         private long _lastComActivityTimestamp;
         private bool _hasHandledExternalOpen;
+        private GitHubAppUpdateService? _updateService;
+        private AppReleaseInfo? _availableUpdate;
+        private UpdateDialog? _activeUpdateDialog;
+        private CancellationTokenSource? _autoUpdateCts;
+        private int _staleDownloadsCleaned;
+        private int _autoUpdateCheckRunning;
+        private long _nextAutoCheckRetryUtcTicks;
 
         internal static App? CurrentApp => Current as App;
 
         internal IReadOnlyList<MainWindow> ManagedWindows => _windows;
+
+        internal AppReleaseInfo? AvailableUpdate => _availableUpdate;
+
+        internal event Action<AppReleaseInfo?>? AvailableUpdateChanged;
 
         public App()
         {
@@ -238,6 +251,7 @@ namespace LeafTab
             }
 
             _isSelfTest = req.IsSelfTest;
+            _isUiPreview = req.IsUiPreview;
             var startupRequests = new StartupLaunchQueue(RouteExternalLaunchRequestAsync);
 
             Action<LaunchActionRequest> routeIncomingRequest = incoming =>
@@ -824,6 +838,11 @@ namespace LeafTab
                 return;
 
             _isShuttingDownAll = true;
+            try { _autoUpdateCts?.Cancel(); } catch { }
+            if (_activeUpdateDialog != null)
+            {
+                try { _activeUpdateDialog.Close(); } catch { }
+            }
             MainWindow[] snapshot = _windows.ToArray();
             Views.MainWindow.SaveUnifiedSessionBeforeExit(snapshot, GetPreferredTargetWindow());
             foreach (MainWindow w in snapshot)
@@ -832,6 +851,167 @@ namespace LeafTab
                 try { w.Close(); } catch { }
             }
             Shutdown();
+        }
+
+        // ==================== IN-APP UPDATE COORDINATION ====================
+
+        internal GitHubAppUpdateService EnsureUpdateService()
+        {
+            if (_updateService == null)
+            {
+                _updateService = new GitHubAppUpdateService();
+            }
+            return _updateService;
+        }
+
+        internal void NotifyWindowReadyForUpdateCheck()
+        {
+            if (_isSelfTest || _isUiPreview || _isShuttingDownAll || !_isPrimaryInstance)
+                return;
+
+            GitHubAppUpdateService service = EnsureUpdateService();
+
+            if (Interlocked.Exchange(ref _staleDownloadsCleaned, 1) == 0)
+            {
+                _ = Task.Run(() => service.CleanupStaleDownloads());
+            }
+
+            long retryTicks = Interlocked.Read(ref _nextAutoCheckRetryUtcTicks);
+            DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+            if (retryTicks > 0 && nowUtc.UtcTicks < retryTicks)
+                return;
+
+            if (!service.ShouldCheckAutomatically(nowUtc))
+                return;
+
+            if (Interlocked.CompareExchange(ref _autoUpdateCheckRunning, 1, 0) != 0)
+                return;
+
+            _autoUpdateCts ??= new CancellationTokenSource();
+            CancellationToken token = _autoUpdateCts.Token;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(8), token).ConfigureAwait(false);
+                    if (_isShuttingDownAll || token.IsCancellationRequested)
+                        return;
+
+                    if (!service.ShouldCheckAutomatically(DateTimeOffset.UtcNow))
+                        return;
+
+                    UpdateCheckResult result = await service.CheckForUpdatesAsync(isAutomatic: true, token).ConfigureAwait(false);
+                    if (token.IsCancellationRequested || _isShuttingDownAll)
+                        return;
+
+                    if (result.Status == UpdateCheckStatus.Failed)
+                    {
+                        Interlocked.Exchange(ref _nextAutoCheckRetryUtcTicks, DateTimeOffset.UtcNow.AddHours(1).UtcTicks);
+                        return;
+                    }
+
+                    Interlocked.Exchange(ref _nextAutoCheckRetryUtcTicks, 0);
+                    AppReleaseInfo? announced = result.Status == UpdateCheckStatus.UpdateAvailable &&
+                                                result.Release != null &&
+                                                !service.IsVersionSkipped(result.Release.Version)
+                        ? result.Release
+                        : null;
+
+                    _ = Dispatcher.BeginInvoke(new Action(() => SetAvailableUpdate(announced)));
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticLog.Write("auto-update-check-failed", ex);
+                    Interlocked.Exchange(ref _nextAutoCheckRetryUtcTicks, DateTimeOffset.UtcNow.AddHours(1).UtcTicks);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _autoUpdateCheckRunning, 0);
+                }
+            }, token);
+        }
+
+        internal void ShowUpdateDialog(MainWindow? owner)
+        {
+            if (_activeUpdateDialog != null)
+            {
+                try
+                {
+                    if (_activeUpdateDialog.WindowState == WindowState.Minimized)
+                        _activeUpdateDialog.WindowState = WindowState.Normal;
+                    _activeUpdateDialog.Activate();
+                    return;
+                }
+                catch
+                {
+                    _activeUpdateDialog = null;
+                }
+            }
+
+            GitHubAppUpdateService service = EnsureUpdateService();
+            var viewModel = new UpdateDialogViewModel(
+                service,
+                initialRelease: _availableUpdate,
+                beforeLaunchInstaller: () =>
+                {
+                    if (!_isSelfTest)
+                    {
+                        AppConfigStore.Current.Flush();
+                    }
+                },
+                requestShutdownAsync: () =>
+                {
+                    ForceExitAllWindows();
+                    return Task.CompletedTask;
+                },
+                relaunchAfterInstall: true);
+
+            viewModel.UpdateStateChanged += release =>
+            {
+                AppReleaseInfo? announced = release != null && !service.IsVersionSkipped(release.Version)
+                    ? release
+                    : null;
+                SetAvailableUpdate(announced);
+            };
+            viewModel.VersionSkipped += skippedVersion =>
+            {
+                if (_availableUpdate != null &&
+                    string.Equals(_availableUpdate.Version, skippedVersion, StringComparison.OrdinalIgnoreCase))
+                {
+                    SetAvailableUpdate(null);
+                }
+            };
+
+            var dialog = new UpdateDialog(viewModel);
+            if (owner != null && owner.IsVisible && !owner.IsClosingOrClosed)
+            {
+                dialog.Owner = owner;
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+            else
+            {
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            }
+
+            _activeUpdateDialog = dialog;
+            dialog.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_activeUpdateDialog, dialog))
+                {
+                    _activeUpdateDialog = null;
+                }
+            };
+            dialog.Show();
+        }
+
+        private void SetAvailableUpdate(AppReleaseInfo? release)
+        {
+            _availableUpdate = release;
+            AvailableUpdateChanged?.Invoke(release);
         }
 
         internal void HandoffToFixedInstallationAndExit(string installedExePath)
@@ -959,6 +1139,11 @@ namespace LeafTab
 
         protected override void OnExit(ExitEventArgs e)
         {
+            try { _autoUpdateCts?.Cancel(); } catch { }
+            _autoUpdateCts?.Dispose();
+            _autoUpdateCts = null;
+            _updateService?.Dispose();
+            _updateService = null;
             TabDragCoordinator.Shared.DisposeOverlays();
             _shellInterceptionEnabled = false;
             ShellIntegrationService.DefaultExplorerChanged -= OnDefaultExplorerChanged;

@@ -109,6 +109,7 @@ namespace LeafTab.RegressionTests
             RunSearchFixTests();
             RunLifecycleFixTests();
             RunTabDragMergeTests();
+            RunUpdateFeatureTests();
             Console.WriteLine($"RESULT: {_passed} passed, {_failed} failed");
             return _failed == 0 ? 0 : 1;
         }

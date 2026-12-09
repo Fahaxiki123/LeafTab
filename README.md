@@ -2,15 +2,22 @@
 
 **[获取最新稳定版](https://github.com/Fahaxiki123/LeafTab/releases/latest)** · [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)
 
-截至 **2026-12-09** 已核对发布版本：**v0.8.0 标签页拖拽动画、预拆分、跨窗合并与半屏分屏版**（2026-12-09 发布）。
+截至 **2026-12-09** 已核对发布版本：**v0.9.0 软件内检查更新与原地静默升级版**（2026-12-09 发布）。
 
-**[下载 v0.8.0 Windows x64 安装包](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.8.0/LeafTab-v0.8.0-Setup-x64.exe)** · [版本说明](https://github.com/Fahaxiki123/LeafTab/releases/tag/v0.8.0) · [SHA-256 校验文件](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.8.0/SHA256SUMS.txt) · [同版本源码](https://github.com/Fahaxiki123/LeafTab/tree/v0.8.0)
+**[下载 v0.9.0 Windows x64 安装包](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.9.0/LeafTab-v0.9.0-Setup-x64.exe)** · [版本说明](https://github.com/Fahaxiki123/LeafTab/releases/tag/v0.9.0) · [SHA-256 校验文件](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.9.0/SHA256SUMS.txt) · [同版本源码](https://github.com/Fahaxiki123/LeafTab/tree/v0.9.0)
 
 一款面向 **Windows 10 x64（1903~22H2）与 Windows 11 x64** 的轻量级、无广告、零注入多标签资源管理器。
 
-内部直接托管 Windows 官方公开的 `IExplorerBrowser`（`SHELLDLL_DefView`）原生视图控件，外层基于 `.NET Framework 4.8 + WPF` 打造简约高级的 **Apple 风「极简云雾」液态玻璃（Liquid Glass）** 功能区、自适应圆弧连接标签栏（空间不足时可横向滚动并使用标签列表）、极简无框悬浮命令栏、SF Symbols 双色调分层矢量图标体系、可交互面包屑与异步搜索舱。提供轻量级 **图形化一键安装包（约 517.0 KiB）**，基于系统自带运行时，零第三方 DLL 依赖。
+内部直接托管 Windows 官方公开的 `IExplorerBrowser`（`SHELLDLL_DefView`）原生视图控件，外层基于 `.NET Framework 4.8 + WPF` 打造简约高级的 **Apple 风「极简云雾」液态玻璃（Liquid Glass）** 功能区、自适应圆弧连接标签栏（空间不足时可横向滚动并使用标签列表）、极简无框悬浮命令栏、SF Symbols 双色调分层矢量图标体系、可交互面包屑与异步搜索舱。提供轻量级 **图形化一键安装包（约 547.5 KiB）**，支持软件内检查更新与原地静默升级，基于系统自带运行时，零第三方 DLL 依赖。
 
 ---
+
+## 0.9.0 更新内容
+
+- **软件内检查更新与原地静默升级**：接入公开 GitHub Releases 正式版检测（仅正式版，自动过滤 `draft` 与 `prerelease`；当匿名 API 触发 `403 / 429` 限流时自动回退至网页 `/releases/latest` 重定向并按需读取 `RELEASE-NOTES.txt` 与 `SHA256SUMS.txt`）。
+- **无打扰启动静默检测与一键查看入口**：窗口首次可见后延迟 8 秒在后台静默检查（每 24 小时最多一次，默认开启、可在更新窗口随时关闭，断网或超时静默跳过且绝不上传任何本地数据）；发现未忽略的新版本时，在 `⋯` 菜单按钮呈现轻量蓝点并在右下状态栏显示「新版本 vX.Y.Z」毛玻璃胶囊，同时可在 `⋯` 菜单随时手动点击「检查更新…」。
+- **液态玻璃更新窗口与端到端完整性校验**：新增与主界面一致的云雾液态玻璃风格更新窗口，支持查看更新说明、实时下载进度、取消下载、在 GitHub 查看与「忽略此版本」；下载链路强制 TLS 1.2+ 与受信任 GitHub HTTPS 域名白名单逐跳重定向校验、流式 SHA-256 校验（并与 API `digest` 交叉比对）、PE 可执行文件头校验及符号链接防护，自动清理旧版本下载缓存。
+- **保留全部设置的无缝原地升级**：为 `LeafTab.Setup` 安装器新增 `--wait-pid` / `/WAITPID=` 优雅等待参数；在已注册安装目录内触发升级时，自动保留当前默认资源管理器接管、右键菜单开关、书签与偏好设置，优雅退出原进程后原地静默替换并自动重启 LeafTab；便携版或未注册目录运行则自动拉起图形化安装向导供手动确认。
 
 ## 0.8.0 更新内容
 
@@ -111,9 +118,9 @@
 
 ## 下载与安装
 
-前往 [**最新稳定版下载页**](https://github.com/Fahaxiki123/LeafTab/releases/latest) 获取当前发布。上方 v0.8.0 安装包、校验文件和源码均固定到同一版本；后续升级使用最新稳定版入口，查找旧版使用 [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)。
+前往 [**最新稳定版下载页**](https://github.com/Fahaxiki123/LeafTab/releases/latest) 获取当前发布。上方 v0.9.0 安装包、校验文件和源码均固定到同一版本；后续升级可直接在软件内 `⋯ → 检查更新…` 一键完成，或使用最新稳定版入口，查找旧版使用 [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)。
 
-- **已核对的 v0.8.0 图形化安装包**：[LeafTab-v0.8.0-Setup-x64.exe](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.8.0/LeafTab-v0.8.0-Setup-x64.exe)（约 517.0 KiB）
+- **已核对的 v0.9.0 图形化安装包**：[LeafTab-v0.9.0-Setup-x64.exe](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.9.0/LeafTab-v0.9.0-Setup-x64.exe)（约 547.5 KiB）
   - 纯用户态免管理员权限安装（默认安装至 `%LOCALAPPDATA%\Programs\LeafTab`），支持自定义安装路径与覆盖升级；
   - 安装向导内可一键勾选**「设为默认资源管理器（接管文件夹与 Win+E）」**、**「添加文件夹右键菜单」**与**「桌面/开始菜单快捷方式」**；
   - 支持在 Windows **「设置 → 应用 → 安装的应用」**中一键干净卸载，卸载时自动恢复系统默认文件夹打开方式，不留任何损坏关联。
@@ -213,7 +220,7 @@ msbuild LeafTab.sln /t:Restore,Build /p:Configuration=Release /p:Platform=x64
 编译产物位于：
 ```text
 src\LeafTab\bin\x64\Release\net48\LeafTab.exe                              # 主程序编译产物（由安装包自动压缩内嵌）
-src\LeafTab.Setup\bin\x64\Release\net48\LeafTab-v0.8.0-Setup-x64.exe       # 图形化一键安装包（内嵌压缩主程序与卸载向导）
+src\LeafTab.Setup\bin\x64\Release\net48\LeafTab-v0.9.0-Setup-x64.exe       # 图形化一键安装包（内嵌压缩主程序与卸载向导）
 ```
 
 ---

@@ -171,9 +171,21 @@ namespace LeafTab.Views
 
             LoadConfigurationAndWindowPlacement();
             if (_sharedStore != null) _sharedStore.Changed += SharedConfigurationChanged;
+            if (!_skipSessionPersistence && App.CurrentApp != null)
+            {
+                App.CurrentApp.AvailableUpdateChanged += OnAppAvailableUpdateChanged;
+                ApplyAvailableUpdateIndicator(App.CurrentApp.AvailableUpdate);
+            }
 
             SourceInitialized += MainWindow_SourceInitialized;
-            IsVisibleChanged += (_, _) => RefreshShellViewRegistration();
+            IsVisibleChanged += (_, _) =>
+            {
+                RefreshShellViewRegistration();
+                if (IsVisible && !_skipSessionPersistence)
+                {
+                    App.CurrentApp?.NotifyWindowReadyForUpdateCheck();
+                }
+            };
             Loaded += MainWindow_Loaded;
             StateChanged += MainWindow_StateChanged;
             LocationChanged += (_, _) => AddressSuggestPopup.IsOpen = false;
@@ -712,6 +724,10 @@ namespace LeafTab.Views
             SyncStatusTimerState();
             HydrateBookmarkIconsDeferred();
             SchedulePrewarmThisPcHost();
+            if (IsVisible && !_skipSessionPersistence)
+            {
+                App.CurrentApp?.NotifyWindowReadyForUpdateCheck();
+            }
         }
 
         public void EnsureAtLeastOneTabOpen(bool markAsAutoFallback = false)
@@ -2962,7 +2978,17 @@ namespace LeafTab.Views
             };
             menu.Items.Add(miOpenDiagLogs);
 
-            string appVer = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.8.0";
+            AppReleaseInfo? availableUpdate = App.CurrentApp?.AvailableUpdate;
+            var miCheckUpdate = new MenuItem
+            {
+                Header = availableUpdate != null
+                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UpdateStrings.MenuUpdateAvailableFormat, availableUpdate.Version)
+                    : UpdateStrings.MenuCheckForUpdates
+            };
+            miCheckUpdate.Click += (_, _) => App.CurrentApp?.ShowUpdateDialog(this);
+            menu.Items.Add(miCheckUpdate);
+
+            string appVer = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.9.0";
             var miAboutVer = new MenuItem
             {
                 Header = $"版本 LeafTab v{appVer} (x64)",
@@ -3438,8 +3464,52 @@ namespace LeafTab.Views
             SchedulePrewarmThisPcHost(delayMs: 250);
         }
 
+        private void OnAppAvailableUpdateChanged(AppReleaseInfo? release)
+        {
+            if (_isClosingWindow)
+                return;
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(() => ApplyAvailableUpdateIndicator(release)));
+                return;
+            }
+            ApplyAvailableUpdateIndicator(release);
+        }
+
+        private void ApplyAvailableUpdateIndicator(AppReleaseInfo? release)
+        {
+            if (_isClosingWindow)
+                return;
+
+            if (release != null)
+            {
+                MoreMenuUpdateDot.Visibility = Visibility.Visible;
+                StatusUpdatePillButton.Content = string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UpdateStrings.StatusPillUpdateAvailableFormat,
+                    release.Version);
+                StatusUpdatePillButton.ToolTip = string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UpdateStrings.StatusPillToolTipFormat,
+                    release.Version);
+                StatusUpdatePillButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                MoreMenuUpdateDot.Visibility = Visibility.Collapsed;
+                StatusUpdatePillButton.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private void StatusUpdatePillButton_Click(object sender, RoutedEventArgs e) =>
+            App.CurrentApp?.ShowUpdateDialog(this);
+
         private void MainWindow_Closed(object? sender, EventArgs e)
         {
+            if (App.CurrentApp != null)
+            {
+                App.CurrentApp.AvailableUpdateChanged -= OnAppAvailableUpdateChanged;
+            }
             TabDragCoordinator.Shared.NotifyWindowClosingOrClosed(this);
             if (_cachedTabStripPanel != null)
             {

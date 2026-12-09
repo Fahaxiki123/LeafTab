@@ -25,6 +25,7 @@ namespace LeafTab.Setup
         public bool RegisterUninstaller { get; set; } = true;
         public bool LaunchAfterInstall { get; set; } = true;
         public bool RemoveUserDataOnUninstall { get; set; }
+        public int WaitForPid { get; set; }
     }
 
     internal sealed class InstallEnvironment
@@ -43,7 +44,7 @@ namespace LeafTab.Setup
 
     internal static class SetupEngine
     {
-        public const string AppVersion = "0.8.0";
+        public const string AppVersion = "0.9.0";
         public const string PayloadResourceName = "LeafTab.Payload.gz";
         public const string UninstallRegistryKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeafTab";
         public const string ShortcutFileName = "LeafTab（一叶）.lnk";
@@ -141,6 +142,20 @@ namespace LeafTab.Setup
                     {
                         opts.RemoveUserDataOnUninstall = true;
                     }
+                    else if (string.Equals(a, "--wait-pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        if (int.TryParse(args[++i].Trim(), out int pid) && pid > 0)
+                        {
+                            opts.WaitForPid = pid;
+                        }
+                    }
+                    else if (a.StartsWith("/WAITPID=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (int.TryParse(a.Substring("/WAITPID=".Length).Trim(), out int pid) && pid > 0)
+                        {
+                            opts.WaitForPid = pid;
+                        }
+                    }
                 }
             }
 
@@ -231,6 +246,10 @@ namespace LeafTab.Setup
                 progress?.Invoke(12, "正在检测并关闭运行中的旧实例…");
                 if (!env.SkipProcessStop)
                 {
+                    if (opts.WaitForPid > 0)
+                    {
+                        await Task.Run(() => WaitForParentProcessExit(opts.WaitForPid, timeoutMs: 15000));
+                    }
                     await Task.Run(() => StopRunningLeafTabProcesses(targetExePath, stopAllIfTakingOver: opts.SetDefaultExplorer));
                 }
                 env.FaultAfterStep?.Invoke("stop-processes");
@@ -526,6 +545,42 @@ namespace LeafTab.Setup
             {
                 TryDeleteFile(tempPath);
                 throw;
+            }
+        }
+
+        internal static bool WaitForParentProcessExit(int pid, int timeoutMs)
+        {
+            if (pid <= 0)
+                return true;
+
+            try
+            {
+                using var current = Process.GetCurrentProcess();
+                if (pid == current.Id)
+                    return true;
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                using Process target = Process.GetProcessById(pid);
+                if (target.HasExited)
+                    return true;
+                return target.WaitForExit(Math.Max(500, timeoutMs));
+            }
+            catch (ArgumentException)
+            {
+                return true; // Process already exited
+            }
+            catch (InvalidOperationException)
+            {
+                return true;
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                return false;
             }
         }
 

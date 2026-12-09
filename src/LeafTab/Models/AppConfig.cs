@@ -57,6 +57,15 @@ namespace LeafTab.Models
         [DataMember(Order = 16)]
         public bool RestorePreviousTabs { get; set; }
 
+        [DataMember(Order = 17)]
+        public bool AutoCheckForUpdates { get; set; } = true;
+
+        [DataMember(Order = 18)]
+        public string? LastUpdateCheckUtc { get; set; }
+
+        [DataMember(Order = 19)]
+        public string? SkippedUpdateVersion { get; set; }
+
         [OnDeserializing]
         private void OnDeserializing(StreamingContext context)
         {
@@ -64,6 +73,9 @@ namespace LeafTab.Models
             RecentFolders = new List<string>();
             PreviewPaneWidthDip = 340.0;
             RestorePreviousTabs = false;
+            AutoCheckForUpdates = true;
+            LastUpdateCheckUtc = null;
+            SkippedUpdateVersion = null;
         }
 
         [OnDeserialized]

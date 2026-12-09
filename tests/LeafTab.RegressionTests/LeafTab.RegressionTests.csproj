@@ -9,6 +9,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Reference Include="System.Net.Http" />
     <ProjectReference Include="../../src/LeafTab/LeafTab.csproj" />
     <ProjectReference Include="../../src/LeafTab.Setup/LeafTab.Setup.csproj" />
   </ItemGroup>
