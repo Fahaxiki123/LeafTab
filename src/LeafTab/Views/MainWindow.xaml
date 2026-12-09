@@ -44,55 +44,108 @@
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="Padding" Value="8,6.5,14,6.5" />
             <Setter Property="Margin" Value="4,1.5" />
+            <Setter Property="ItemContainerStyle" Value="{Binding Style, RelativeSource={RelativeSource Self}}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="MenuItem">
-                        <Border x:Name="ItemBd"
-                                Background="Transparent"
-                                CornerRadius="6.5"
-                                Padding="{TemplateBinding Padding}">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="22" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
+                        <Grid SnapsToDevicePixels="True">
+                            <Border x:Name="ItemBd"
+                                    Background="Transparent"
+                                    CornerRadius="6.5"
+                                    Padding="{TemplateBinding Padding}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="22" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
 
-                                <Grid Grid.Column="0" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                    <Path x:Name="CheckGlyph"
-                                          Width="10.5" Height="8.5" Stretch="Uniform"
-                                          Stroke="#007AFF" StrokeThickness="1.8"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                                          Visibility="Collapsed"
-                                          Data="M1,4.2 L3.8,7 L9.2,1" />
-                                    <ContentPresenter x:Name="IconHost"
-                                                      ContentSource="Icon"
-                                                      Width="16" Height="16"
+                                    <Grid Grid.Column="0" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <Path x:Name="CheckGlyph"
+                                              Width="10.5" Height="8.5" Stretch="Uniform"
+                                              Stroke="#007AFF" StrokeThickness="1.8"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                              Visibility="Collapsed"
+                                              Data="M1,4.2 L3.8,7 L9.2,1" />
+                                        <ContentPresenter x:Name="IconHost"
+                                                          ContentSource="Icon"
+                                                          Width="16" Height="16"
+                                                          VerticalAlignment="Center"
+                                                          HorizontalAlignment="Center" />
+                                    </Grid>
+
+                                    <ContentPresenter Grid.Column="1"
+                                                      ContentSource="Header"
+                                                      RecognizesAccessKey="True"
                                                       VerticalAlignment="Center"
-                                                      HorizontalAlignment="Center" />
+                                                      Margin="5,0,14,0" />
+
+                                    <TextBlock x:Name="GestureText"
+                                               Grid.Column="2"
+                                               Text="{TemplateBinding InputGestureText}"
+                                               Foreground="#8492A6"
+                                               FontSize="11.5"
+                                               VerticalAlignment="Center" />
+
+                                    <Path x:Name="SubmenuArrow"
+                                          Grid.Column="2"
+                                          Width="5" Height="8.5" Stretch="Uniform"
+                                          Margin="6,0,0,0"
+                                          Stroke="#64748B" StrokeThickness="1.35"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          VerticalAlignment="Center"
+                                          HorizontalAlignment="Right"
+                                          Visibility="Collapsed"
+                                          Data="M0.7,0.7 L4.3,4.25 L0.7,7.8" />
                                 </Grid>
+                            </Border>
 
-                                <ContentPresenter Grid.Column="1"
-                                                  ContentSource="Header"
-                                                  RecognizesAccessKey="True"
-                                                  VerticalAlignment="Center"
-                                                  Margin="5,0,14,0" />
-
-                                <TextBlock Grid.Column="2"
-                                           Text="{TemplateBinding InputGestureText}"
-                                           Foreground="#8492A6"
-                                           FontSize="11.5"
-                                           VerticalAlignment="Center" />
-                            </Grid>
-                        </Border>
+                            <Popup x:Name="PART_Popup"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   Placement="Right"
+                                   HorizontalOffset="-4"
+                                   VerticalOffset="-6"
+                                   IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
+                                   PopupAnimation="None">
+                                <Border Margin="8,4,10,12"
+                                        Background="#F8FCFDFF"
+                                        BorderBrush="#1C0F172A"
+                                        BorderThickness="1"
+                                        CornerRadius="10.5"
+                                        Padding="3,5"
+                                        MinWidth="168"
+                                        SnapsToDevicePixels="True">
+                                    <Border.Effect>
+                                        <DropShadowEffect Color="#0F172A" BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.13" />
+                                    </Border.Effect>
+                                    <ScrollViewer MaxHeight="420"
+                                                  VerticalScrollBarVisibility="Auto"
+                                                  HorizontalScrollBarVisibility="Disabled">
+                                        <StackPanel IsItemsHost="True"
+                                                    KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="HasItems" Value="True">
+                                <Setter TargetName="GestureText" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="SubmenuArrow" Property="Visibility" Value="Visible" />
+                            </Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible" />
                                 <Setter TargetName="IconHost" Property="Visibility" Value="Collapsed" />
                             </Trigger>
+                            <Trigger Property="IsSubmenuOpen" Value="True">
+                                <Setter TargetName="ItemBd" Property="Background" Value="#1A007AFF" />
+                                <Setter Property="Foreground" Value="#0F172A" />
+                                <Setter TargetName="SubmenuArrow" Property="Stroke" Value="#0F172A" />
+                            </Trigger>
                             <Trigger Property="IsHighlighted" Value="True">
                                 <Setter TargetName="ItemBd" Property="Background" Value="#1A007AFF" />
                                 <Setter Property="Foreground" Value="#0F172A" />
+                                <Setter TargetName="SubmenuArrow" Property="Stroke" Value="#0F172A" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.40" />
@@ -326,6 +379,17 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
+                    <!-- Cross-Window Merge Drop Highlight Border -->
+                    <Border x:Name="TabBarDropHighlightBorder"
+                            Grid.ColumnSpan="3"
+                            IsHitTestVisible="False"
+                            CornerRadius="8,8,0,0"
+                            BorderBrush="#75007AFF"
+                            BorderThickness="1"
+                            Background="#12007AFF"
+                            Opacity="0"
+                            Panel.ZIndex="20" />
+
                     <!-- Top-Left Frosted White Glass LeafTab Emblem -->
                     <Border Grid.Column="0"
                             Width="26" Height="26"
@@ -356,6 +420,7 @@
                                       HorizontalScrollBarVisibility="Hidden"
                                       VerticalScrollBarVisibility="Disabled" CanContentScroll="False"
                                       ClipToBounds="True" ScrollChanged="TabsScrollViewer_ScrollChanged">
+                        <Grid>
                         <ItemsControl x:Name="TabsItemsControl"
                                       Focusable="False"
                                       IsTabStop="False"
@@ -378,6 +443,9 @@
                                         <DataTrigger Binding="{Binding IsSelected}" Value="True">
                                             <Setter Property="Panel.ZIndex" Value="10" />
                                         </DataTrigger>
+                                        <Trigger Property="controls:AdaptiveTabStripPanel.IsDraggingTab" Value="True">
+                                            <Setter Property="Panel.ZIndex" Value="100" />
+                                        </Trigger>
                                     </Style.Triggers>
                                 </Style>
                             </ItemsControl.ItemContainerStyle>
@@ -537,10 +605,66 @@
                                             <Setter TargetName="TabPill" Property="BorderBrush" Value="#007AFF" />
                                             <Setter TargetName="TabTitleText" Property="Foreground" Value="#0062CC" />
                                         </DataTrigger>
+
+                                        <!-- Intra-Strip Drag Lift Elevation -->
+                                        <DataTrigger Binding="{Binding Path=(controls:AdaptiveTabStripPanel.IsDraggingTab), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="True">
+                                            <Setter TargetName="TabPill" Property="BorderBrush" Value="#FFFFFFFF" />
+                                            <Setter TargetName="TabPill" Property="Effect">
+                                                <Setter.Value>
+                                                    <DropShadowEffect Color="#0F172A" BlurRadius="10" ShadowDepth="1" Direction="270" Opacity="0.12" />
+                                                </Setter.Value>
+                                            </Setter>
+                                        </DataTrigger>
                                     </DataTemplate.Triggers>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+
+                        <!-- Cross-Window Merge Ghost Placeholder Overlay -->
+                        <Canvas x:Name="TabGhostOverlayCanvas"
+                                IsHitTestVisible="False"
+                                Panel.ZIndex="15">
+                            <Border x:Name="TabMergeGhostPlaceholder"
+                                    Canvas.Bottom="0"
+                                    Canvas.Left="0"
+                                    Height="33"
+                                    Visibility="Collapsed"
+                                    CornerRadius="10.5,10.5,0,0"
+                                    Background="#24007AFF"
+                                    BorderBrush="#88007AFF"
+                                    BorderThickness="1.5,1.5,1.5,0"
+                                    SnapsToDevicePixels="True">
+                                <Grid>
+                                    <Border Width="2.5"
+                                            Margin="0,5,0,4"
+                                            HorizontalAlignment="Left"
+                                            CornerRadius="1.25"
+                                            Background="#007AFF" />
+                                    <Grid Margin="10,0,8,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Image x:Name="TabMergeGhostIcon"
+                                               Grid.Column="0"
+                                               Width="15"
+                                               Height="15"
+                                               Margin="0,0,6,0"
+                                               VerticalAlignment="Center"
+                                               RenderOptions.BitmapScalingMode="HighQuality" />
+                                        <TextBlock x:Name="TabMergeGhostTitle"
+                                                   Grid.Column="1"
+                                                   FontSize="12"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="#0062CC"
+                                                   Opacity="0.85"
+                                                   VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </Grid>
+                                </Grid>
+                            </Border>
+                        </Canvas>
+                        </Grid>
                         </ScrollViewer>
                         <StackPanel Orientation="Horizontal">
                         <!-- [+] New Tab Button hugging the last tab -->

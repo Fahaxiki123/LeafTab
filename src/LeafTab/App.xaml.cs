@@ -650,8 +650,23 @@ namespace LeafTab
             Point? screenTopLeftDip = null) =>
             (await OpenTabInIndependentWindowAsync(targetPidl, historySnapshot, cascadeFrom, screenTopLeftDip)).Window;
 
+        internal Task<(MainWindow Window, ExplorerTabItem Tab)> OpenTabInIndependentWindowAsync(
+            IntPtr targetPidl, ClosedTabSnapshot? historySnapshot, MainWindow? cascadeFrom, Point? screenTopLeftDip) =>
+            OpenTabInIndependentWindowAsync(
+                targetPidl,
+                historySnapshot,
+                cascadeFrom,
+                screenTopLeftDip,
+                explicitWindowBoundsPx: null,
+                preferredWindowSizeDip: null);
+
         internal async Task<(MainWindow Window, ExplorerTabItem Tab)> OpenTabInIndependentWindowAsync(
-            IntPtr targetPidl, ClosedTabSnapshot? historySnapshot, MainWindow? cascadeFrom, Point? screenTopLeftDip)
+            IntPtr targetPidl,
+            ClosedTabSnapshot? historySnapshot,
+            MainWindow? cascadeFrom,
+            Point? screenTopLeftDip,
+            PhysicalRect? explicitWindowBoundsPx,
+            Size? preferredWindowSizeDip = null)
         {
             IntPtr clonedPidl = targetPidl != IntPtr.Zero
                 ? PidlManager.Clone(targetPidl)
@@ -660,16 +675,21 @@ namespace LeafTab
             try
             {
                 ExplorerTabItem? tab = null;
-                MainWindow newWin = await CreateSecondaryWindowCoreAsync(cascadeFrom, screenTopLeftDip, destination =>
-                {
-                    // Window.Show performs the first measure with dispatcher processing disabled.
-                    // Build the tab now, but mount its message-pumping Shell control after Loaded.
-                    tab = destination.AddNewTab(clonedPidl, activate: false, animateOpen: false, deferHostMount: true);
-                    if (historySnapshot != null)
+                MainWindow newWin = await CreateSecondaryWindowCoreAsync(
+                    cascadeFrom,
+                    screenTopLeftDip,
+                    destination =>
                     {
-                        tab.RestoreHistoryFromSnapshot(historySnapshot);
-                    }
-                });
+                        // Window.Show performs the first measure with dispatcher processing disabled.
+                        // Build the tab now, but mount its message-pumping Shell control after Loaded.
+                        tab = destination.AddNewTab(clonedPidl, activate: false, animateOpen: false, deferHostMount: true);
+                        if (historySnapshot != null)
+                        {
+                            tab.RestoreHistoryFromSnapshot(historySnapshot);
+                        }
+                    },
+                    explicitWindowBoundsPx,
+                    preferredWindowSizeDip);
                 if (newWin.IsClosingOrClosed || !newWin.Tabs.Contains(tab!))
                     throw new OperationCanceledException("目标标签页已关闭。");
                 newWin.ActivateTab(tab!);
@@ -682,15 +702,60 @@ namespace LeafTab
             }
         }
 
-        private async Task<MainWindow> CreateSecondaryWindowCoreAsync(MainWindow? cascadeFrom, Point? screenTopLeftDip,
-            Action<MainWindow>? initializeBeforeShow = null)
+        private async Task<MainWindow> CreateSecondaryWindowCoreAsync(
+            MainWindow? cascadeFrom,
+            Point? screenTopLeftDip,
+            Action<MainWindow>? initializeBeforeShow = null,
+            PhysicalRect? explicitWindowBoundsPx = null,
+            Size? preferredWindowSizeDip = null)
         {
             var newWin = new MainWindow(skipSessionPersistence: _isSelfTest, deferInitialFallbackTab: true);
 
-            if (screenTopLeftDip.HasValue)
+            PhysicalRect? exactTargetPx = null;
+            if (explicitWindowBoundsPx.HasValue && !explicitWindowBoundsPx.Value.IsEmpty)
+            {
+                PhysicalRect raw = explicitWindowBoundsPx.Value;
+                int centerX = raw.Left + raw.Width / 2;
+                int centerY = raw.Top + raw.Height / 2;
+                MonitorMetrics mon = TabDragWin32Helper.GetMonitorMetricsAtPoint(centerX, centerY);
+                exactTargetPx = TabDragWin32Helper.ClampWindowRectToMonitorWorkAreaPx(
+                    raw.Left,
+                    raw.Top,
+                    raw.Width,
+                    raw.Height,
+                    centerX,
+                    centerY);
+
+                newWin.WindowState = WindowState.Normal;
+                newWin.WindowStartupLocation = WindowStartupLocation.Manual;
+                newWin.Width = Math.Max(newWin.MinWidth, exactTargetPx.Value.Width / Math.Max(0.1, mon.ScaleX));
+                newWin.Height = Math.Max(newWin.MinHeight, exactTargetPx.Value.Height / Math.Max(0.1, mon.ScaleY));
+                newWin.Left = exactTargetPx.Value.Left / Math.Max(0.1, mon.ScaleX);
+                newWin.Top = exactTargetPx.Value.Top / Math.Max(0.1, mon.ScaleY);
+
+                EventHandler? onSourceInit = null;
+                onSourceInit = (_, _) =>
+                {
+                    newWin.SourceInitialized -= onSourceInit;
+                    IntPtr h = new WindowInteropHelper(newWin).Handle;
+                    if (h != IntPtr.Zero && exactTargetPx.HasValue)
+                    {
+                        TabDragWin32Helper.SetWindowBoundsPxNoActivate(h, exactTargetPx.Value);
+                    }
+                };
+                newWin.SourceInitialized += onSourceInit;
+            }
+            else if (screenTopLeftDip.HasValue)
             {
                 newWin.WindowState = WindowState.Normal;
                 newWin.WindowStartupLocation = WindowStartupLocation.Manual;
+                if (preferredWindowSizeDip.HasValue &&
+                    preferredWindowSizeDip.Value.Width >= newWin.MinWidth &&
+                    preferredWindowSizeDip.Value.Height >= newWin.MinHeight)
+                {
+                    newWin.Width = preferredWindowSizeDip.Value.Width;
+                    newWin.Height = preferredWindowSizeDip.Value.Height;
+                }
                 newWin.Left = ClampHorizontalScreen(screenTopLeftDip.Value.X, newWin.Width);
                 newWin.Top = ClampVerticalScreen(screenTopLeftDip.Value.Y, newWin.Height);
             }
@@ -717,6 +782,14 @@ namespace LeafTab
                 initializeBeforeShow?.Invoke(newWin);
                 RegisterWindow(newWin);
                 newWin.Show();
+                if (exactTargetPx.HasValue)
+                {
+                    IntPtr hwnd = new WindowInteropHelper(newWin).Handle;
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        TabDragWin32Helper.SetWindowBoundsPxNoActivate(hwnd, exactTargetPx.Value);
+                    }
+                }
             }
             catch
             {
@@ -886,6 +959,7 @@ namespace LeafTab
 
         protected override void OnExit(ExitEventArgs e)
         {
+            TabDragCoordinator.Shared.DisposeOverlays();
             _shellInterceptionEnabled = false;
             ShellIntegrationService.DefaultExplorerChanged -= OnDefaultExplorerChanged;
             _explorerRedirect?.Dispose();

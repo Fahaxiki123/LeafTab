@@ -2,15 +2,23 @@
 
 **[获取最新稳定版](https://github.com/Fahaxiki123/LeafTab/releases/latest)** · [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)
 
-截至 **2026-12-09** 已核对发布版本：**v0.7.0 原生前置全面接管与启动/选中加速版**（2026-12-09 发布）。
+截至 **2026-12-09** 已核对发布版本：**v0.8.0 标签页拖拽动画、预拆分、跨窗合并与半屏分屏版**（2026-12-09 发布）。
 
-**[下载 v0.7.0 Windows x64 安装包](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.7.0/LeafTab-v0.7.0-Setup-x64.exe)** · [版本说明](https://github.com/Fahaxiki123/LeafTab/releases/tag/v0.7.0) · [SHA-256 校验文件](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.7.0/SHA256SUMS.txt) · [同版本源码](https://github.com/Fahaxiki123/LeafTab/tree/v0.7.0)
+**[下载 v0.8.0 Windows x64 安装包](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.8.0/LeafTab-v0.8.0-Setup-x64.exe)** · [版本说明](https://github.com/Fahaxiki123/LeafTab/releases/tag/v0.8.0) · [SHA-256 校验文件](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.8.0/SHA256SUMS.txt) · [同版本源码](https://github.com/Fahaxiki123/LeafTab/tree/v0.8.0)
 
 一款面向 **Windows 10 x64（1903~22H2）与 Windows 11 x64** 的轻量级、无广告、零注入多标签资源管理器。
 
-内部直接托管 Windows 官方公开的 `IExplorerBrowser`（`SHELLDLL_DefView`）原生视图控件，外层基于 `.NET Framework 4.8 + WPF` 打造简约高级的 **Apple 风「极简云雾」液态玻璃（Liquid Glass）** 功能区、自适应圆弧连接标签栏（空间不足时可横向滚动并使用标签列表）、极简无框悬浮命令栏、SF Symbols 双色调分层矢量图标体系、可交互面包屑与异步搜索舱。提供轻量级 **图形化一键安装包（约 491.0 KiB）**，基于系统自带运行时，零第三方 DLL 依赖。
+内部直接托管 Windows 官方公开的 `IExplorerBrowser`（`SHELLDLL_DefView`）原生视图控件，外层基于 `.NET Framework 4.8 + WPF` 打造简约高级的 **Apple 风「极简云雾」液态玻璃（Liquid Glass）** 功能区、自适应圆弧连接标签栏（空间不足时可横向滚动并使用标签列表）、极简无框悬浮命令栏、SF Symbols 双色调分层矢量图标体系、可交互面包屑与异步搜索舱。提供轻量级 **图形化一键安装包（约 517.0 KiB）**，基于系统自带运行时，零第三方 DLL 依赖。
 
 ---
+
+## 0.8.0 更新内容
+
+- **同窗口标签丝滑动画重排与键盘调序**：引入 `5 DIP` 起拖死区、首像素指针锚定跟手、抬起阴影/高光反馈、`±4 DIP` 交界缝迟滞防抖（50% 重叠线换位，支持第 0 槽与最末槽双向无缝互换）、邻居标签 `160ms CubicOut` 可中断滑移让位、`140ms` 松手弹性归位，以及标签栏溢出时左右 `28 DIP` 边缘渐进滚轨；同步新增 `Ctrl + Shift + PageUp / PageDown` 键盘调序快捷键。
+- **1A 混合渐进式预拆分与双阈值磁吸回吸**：多标签窗口垂直拖离标签栏 `36 DIP` 即触发预拆分——原槽位 `165ms` 平滑合拢并即时切换显示相邻标签预览；基于 `PrintWindow` 与零泄漏 GDI DIB 抓取当前文件视图实时缩略图，以非抢焦鼠标穿透液态玻璃悬浮预览卡（`300×195 DIP`）流畅跟手移动（移除旧版底部状态栏拆分提示文字）；拖回原标签栏 `±18 DIP` 磁吸带无缝吸附回轨；最大化窗口拖出按 `RestoreBounds` 自动还原尺寸并按指针比例锚定新窗标签头，完整保留前进/后退历史栈与搜索状态。
+- **2A 单标签窗口直拖合窗与 3A 跨窗合并实时预占位**：单标签窗口拖动唯一标签页直接整窗跟手移动（最大化态自动还原）；跨窗命中严格按 Win32 真实 Z-Order（过滤 `DWMWA_CLOAKED` 隐身窗与第三方遮挡窗防穿透、排除右上窗口三键）探测目标 LeafTab 标签栏，命中后浮层 `140ms` 平滑收窄为紧凑合并胶囊（单标签源窗同步离屏停泊保持鼠标捕获且绝不持久化停泊坐标），目标窗 `AdaptiveTabStripPanel` 通过纯布局 `PlaceholderIndex / PlaceholderProgress` 实时撑开占位空槽并紧锁液态玻璃幽灵块与微蓝顶栏高光（不插入假标签、不静默吞并同路径标签），松手精准落位并在源窗无剩余标签时自动关闭空源窗。
+- **4A 屏幕左右边缘半屏分屏与多屏 PerMonitorV2 物理像素定位**：预拆分或单标签窗口拖动靠近任意显示器左右 `14 DIP` 边缘时弹出毛玻璃半屏预览框，松手按目标显示器工作区精准二分落位；全面加固跨不同 DPI 显示器的物理像素坐标换算、`SetWindowPos` 二次锁回与浮窗 DPI 实时同步。
+- **交互取消兜底、动效偏好与标签右键菜单增强**：通过 `ThreadPreprocessMessage` 拦截 `Esc` 与鼠标右键取消拖拽（绕过原生 `DirectUIHWND` 焦点捕获，带 `450ms` 右键菜单防误弹抑制与 `160ms` 飞回动画）；尊重系统 `ClientAreaAnimation` 减弱动效设置；补全液态玻璃右键菜单嵌套子菜单（`PART_Popup`），标签右键新增「移动到其他窗口 ▸」与「合并所有窗口到此窗口」。
 
 ## 0.7.0 更新内容
 
@@ -103,9 +111,9 @@
 
 ## 下载与安装
 
-前往 [**最新稳定版下载页**](https://github.com/Fahaxiki123/LeafTab/releases/latest) 获取当前发布。上方 v0.7.0 安装包、校验文件和源码均固定到同一版本；后续升级使用最新稳定版入口，查找旧版使用 [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)。
+前往 [**最新稳定版下载页**](https://github.com/Fahaxiki123/LeafTab/releases/latest) 获取当前发布。上方 v0.8.0 安装包、校验文件和源码均固定到同一版本；后续升级使用最新稳定版入口，查找旧版使用 [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)。
 
-- **已核对的 v0.7.0 图形化安装包**：[LeafTab-v0.7.0-Setup-x64.exe](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.7.0/LeafTab-v0.7.0-Setup-x64.exe)（约 491.0 KiB）
+- **已核对的 v0.8.0 图形化安装包**：[LeafTab-v0.8.0-Setup-x64.exe](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.8.0/LeafTab-v0.8.0-Setup-x64.exe)（约 517.0 KiB）
   - 纯用户态免管理员权限安装（默认安装至 `%LOCALAPPDATA%\Programs\LeafTab`），支持自定义安装路径与覆盖升级；
   - 安装向导内可一键勾选**「设为默认资源管理器（接管文件夹与 Win+E）」**、**「添加文件夹右键菜单」**与**「桌面/开始菜单快捷方式」**；
   - 支持在 Windows **「设置 → 应用 → 安装的应用」**中一键干净卸载，卸载时自动恢复系统默认文件夹打开方式，不留任何损坏关联。
@@ -149,8 +157,9 @@
 | `Ctrl + N` | 打开独立新窗口（支持左右分屏对照） |
 | `Ctrl + W` / 双击标签 / 中键点标签 | 关闭当前标签页 |
 | `Ctrl + Shift + T` | 恢复最近关闭的标签页（含历史栈还原） |
-| 按住标签左右拖动 / 上下拖出标签栏 | 调整标签页顺序 / 将标签页撕出拆分为独立新窗口 |
-| 标签页**右键点击** | 打开标签页菜单（复制标签、移至新窗口、打开终端、关闭其他/右侧等） |
+| 按住标签左右拖动 / 上下拖出 / 拖入他窗 / 贴屏幕左右边 | 动画重排 / 液态玻璃预拆分新窗 / 跨窗预占位合并 / 左右半屏分屏（拖动中按 `Esc` 或右键取消） |
+| `Ctrl + Shift + PageUp / PageDown` | 向左 / 向右移动当前标签页顺序 |
+| 标签页**右键点击** | 打开标签页菜单（复制标签、移至新窗口/其他窗口、合并所有窗口、打开终端、关闭其他/右侧等） |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` / 标签栏滚轮 | 循环切换标签页 |
 | `Ctrl + L` / `Alt + D` / `F4` | 聚焦编辑路径（支持 `Tab` 逐级补全子目录与输入 `wt` / `cmd` / `powershell` / `code .`） |
 | `` Ctrl + ` `` | 在当前文件夹位置打开终端（优先 Windows Terminal，自动回退 PowerShell） |
@@ -204,7 +213,7 @@ msbuild LeafTab.sln /t:Restore,Build /p:Configuration=Release /p:Platform=x64
 编译产物位于：
 ```text
 src\LeafTab\bin\x64\Release\net48\LeafTab.exe                              # 主程序编译产物（由安装包自动压缩内嵌）
-src\LeafTab.Setup\bin\x64\Release\net48\LeafTab-v0.7.0-Setup-x64.exe       # 图形化一键安装包（内嵌压缩主程序与卸载向导）
+src\LeafTab.Setup\bin\x64\Release\net48\LeafTab-v0.8.0-Setup-x64.exe       # 图形化一键安装包（内嵌压缩主程序与卸载向导）
 ```
 
 ---

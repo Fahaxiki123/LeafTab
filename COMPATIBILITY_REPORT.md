@@ -1,3 +1,18 @@
+# LeafTab 0.8.0 发布验收（2026-12-09）
+
+- 正式版本主程序、安装器、清单、诊断标题、版本号兜底与回归断言统一为 `0.8.0`。干净 `Release | x64` 构建 `0` 警告、`0` 错误（自动编译原生 x64 `LeafTabExplorerBridge.dll` 并嵌入 `LeafTab.exe`，并打包生成 `LeafTab-v0.8.0-Setup-x64.exe`）。
+- 6 套安全离线/离屏回归套件合计 `203` passed / `0` failed：常规回归 `159/159`（含新增 8 项标签拖拽动画、首尾槽迟滞换位、预拆分/磁吸回吸、跨窗预占位合并、边缘半屏分屏、`Esc`/右键取消与液态玻璃嵌套子菜单专项测试）、`--external-selection-native` `6/6`、`--search-navigation-native` `12/12`、`--search-history-native` `15/15`、`--window-search-native` `5/5`、`--focus-navigation-native` `6/6`。
+- 实机交互验收（Windows 11 x64）：
+  - 同窗口标签动画重排（含第 0 槽与最末槽双向无缝互换）、邻居滑移让位与边缘自动滚轨验证通过；
+  - 多标签 1A 混合预拆分悬浮缩略图预览与 `±18 DIP` 磁吸回吸、2A 单标签窗口直拖合窗、3A 跨窗 Z-Order 命中与实时预占位合并、4A 屏幕左右边缘半屏分屏、`Esc`/右键取消拖拽与右键「移动到其他窗口 / 合并所有窗口」验证通过。
+- 构建产物及校验值：
+  - `LeafTab-v0.8.0-Setup-x64.exe`：`529,408` 字节（`517.0 KiB`），SHA-256 `ad23a28da539e3068fdc43395bbcbd61f7e9b72d574169a46da1cd04bad5c521`
+  - 内嵌主程序 `LeafTab.exe`：`814,080` 字节（`795.0 KiB`，GZip 压缩后 `410,812` 字节），SHA-256 `df67dd1c0338e9e0340b1e9c86f4c5d907c14efa461993bc29731a3d7e88f846`
+  - 内嵌桥接模块 `LeafTabExplorerBridge.dll`：`198,656` 字节（`194.0 KiB`），SHA-256 `f083c2f14205db14cf1f58a4051193337c880061479ce132fde1faa987e608b6`
+- 范围边界：隔离测试桌面环境下未直接运行跨桌面 `--shell-selection-native` 与额外启动 `LeafTab.exe --self-test`（避免影响当前用户桌面已运行的 LeafTab 实例）；本轮未在 Windows 10 或多屏混合 DPI 环境下做实机复测，安装包未签名。
+
+---
+
 # LeafTab 0.7.0 发布验收（2026-12-09）
 
 - 正式版本主程序、安装器、清单、诊断标题、版本号兜底与回归断言统一为 `0.7.0`。干净 `Release | x64` 构建 `0` 警告、`0` 错误（自动编译原生 x64 `LeafTabExplorerBridge.dll` 并嵌入 `LeafTab.exe`）。

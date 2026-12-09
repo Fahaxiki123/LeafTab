@@ -76,11 +76,7 @@ namespace LeafTab.Views
         private readonly DispatcherTimer _statusRefreshTimer;
         private DateTime _transientStatusUntilUtc = DateTime.MinValue;
 
-        // Tab drag-to-reorder & tear-out state
-        private ExplorerTabItem? _tabReorderCandidate;
-        private Point _tabReorderStartPt;
-        private bool _isReorderingTab;
-        private bool _isTabTearOutArmed;
+        // Tab drag-to-reorder, 1A pre-split, 2A/3A cross-window merge & 4A edge snap are coordinated by TabDragCoordinator.Shared.
 
         private HwndSource? _windowHwndSource;
         private CancellationTokenSource? _addressParseCts;
@@ -214,9 +210,9 @@ namespace LeafTab.Views
                     e.Handled = true;
                     return;
                 }
-                if (e.Key == Key.Escape && _tabReorderCandidate != null)
+                if (e.Key == Key.Escape && TabDragCoordinator.Shared.IsDragActive)
                 {
-                    CancelTabReorder(Mouse.Captured as FrameworkElement);
+                    TabDragCoordinator.Shared.CancelActiveDrag(animateFlyBack: true);
                     e.Handled = true;
                 }
             };
@@ -482,12 +478,15 @@ namespace LeafTab.Views
                 }
             }
 
-            if (primary.IsVisible)
+            MainWindow? placementSource = (primary.IsVisible && !primary._suppressPlacementSaveOnClose)
+                ? primary
+                : visibleWithTabs.LastOrDefault(w => w.IsVisible && !w._suppressPlacementSaveOnClose);
+            if (placementSource != null)
             {
-                Rect bounds = primary.WindowState == WindowState.Normal
-                    ? new Rect(primary.Left, primary.Top, primary.Width, primary.Height)
-                    : primary.RestoreBounds;
-                store.UpdatePlacement(bounds, primary.WindowState == WindowState.Maximized);
+                Rect bounds = placementSource.WindowState == WindowState.Normal
+                    ? new Rect(placementSource.Left, placementSource.Top, placementSource.Width, placementSource.Height)
+                    : placementSource.RestoreBounds;
+                store.UpdatePlacement(bounds, placementSource.WindowState == WindowState.Maximized);
             }
 
             store.Flush();
@@ -503,8 +502,11 @@ namespace LeafTab.Views
                 _previewPaneWidthDip,
                 _restorePreviousTabs);
             CaptureOpenTabsSnapshotForStore(isWindowClosing);
-            Rect bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
-            _sharedStore.UpdatePlacement(bounds, WindowState == WindowState.Maximized);
+            if (!_suppressPlacementSaveOnClose)
+            {
+                Rect bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+                _sharedStore.UpdatePlacement(bounds, WindowState == WindowState.Maximized);
+            }
             if (!_sharedStore.Flush() && !_isClosingWindow)
                 SetTransientStatus("配置保存失败，当前修改仍保留在内存中。", 5000);
         }
@@ -1189,7 +1191,10 @@ namespace LeafTab.Views
         public ExplorerTabItem AddNewTab(IntPtr targetPidl, bool activate = true) =>
             AddNewTab(targetPidl, activate, animateOpen: !_skipSessionPersistence, deferHostMount: false);
 
-        public ExplorerTabItem AddNewTab(IntPtr targetPidl, bool activate, bool animateOpen, bool deferHostMount = false)
+        public ExplorerTabItem AddNewTab(IntPtr targetPidl, bool activate, bool animateOpen, bool deferHostMount = false) =>
+            AddNewTabCore(targetPidl, activate, animateOpen, deferHostMount, insertIndex: -1);
+
+        internal ExplorerTabItem AddNewTabCore(IntPtr targetPidl, bool activate, bool animateOpen, bool deferHostMount, int insertIndex)
         {
             IntPtr effectivePidl = targetPidl != IntPtr.Zero
                 ? PidlManager.Clone(targetPidl)
@@ -1270,7 +1275,14 @@ namespace LeafTab.Views
                     }
                 };
 
-                _tabs.Add(tab);
+                if (insertIndex >= 0 && insertIndex < _tabs.Count)
+                {
+                    _tabs.Insert(insertIndex, tab);
+                }
+                else
+                {
+                    _tabs.Add(tab);
+                }
                 RecordRecentFolder(tab);
                 if (!deferHostMount && !BrowserStackGrid.Children.Contains(host))
                 {
@@ -1520,12 +1532,19 @@ namespace LeafTab.Views
                 closeNewWindowOnFailure: true);
         }
 
+        internal Task<MainWindow?> TransferTabAsync(
+            ExplorerTabItem tab,
+            Func<IntPtr, ClosedTabSnapshot, Task<(MainWindow Window, ExplorerTabItem Tab)>> openWindow,
+            bool closeNewWindowOnFailure = false) =>
+            TransferTabAsync(tab, openWindow, closeNewWindowOnFailure, allowSingleTabTransfer: false);
+
         internal async Task<MainWindow?> TransferTabAsync(
             ExplorerTabItem tab,
             Func<IntPtr, ClosedTabSnapshot, Task<(MainWindow Window, ExplorerTabItem Tab)>> openWindow,
-            bool closeNewWindowOnFailure = false)
+            bool closeNewWindowOnFailure,
+            bool allowSingleTabTransfer)
         {
-            if (tab == null || !_tabs.Contains(tab) || _tabs.Count <= 1 || !_movingTabs.Add(tab))
+            if (tab == null || !_tabs.Contains(tab) || (!allowSingleTabTransfer && _tabs.Count <= 1) || !_movingTabs.Add(tab))
                 return null;
 
             string sourceQuery = tab.SearchQuery;
@@ -1825,6 +1844,14 @@ namespace LeafTab.Views
             if (rootHwnd != myHwnd)
                 return;
 
+            // Swallow trailing right-click / context menu immediately after right-click cancels a tab drag
+            if ((msg.message == NativeMethods.WM_RBUTTONUP || msg.message == 0x00A5 /* WM_NCRBUTTONUP */ || msg.message == 0x007B /* WM_CONTEXTMENU */) &&
+                TabDragCoordinator.Shared.ShouldSuppressContextMenu())
+            {
+                handled = true;
+                return;
+            }
+
             // Intercept Mouse Side Buttons (XBUTTON1 = Back, XBUTTON2 = Forward) over both native ExplorerBrowser and WPF chrome
             if (msg.message == NativeMethods.WM_XBUTTONDOWN ||
                 msg.message == NativeMethods.WM_NCXBUTTONDOWN ||
@@ -1850,7 +1877,7 @@ namespace LeafTab.Views
             ModifierKeys mods = Keyboard.Modifiers;
             bool windowShortcut = (mods == ModifierKeys.Control &&
                     (vk == 0x09 || vk == 'T' || vk == 'N' || vk == 'W' || vk == 'L' || vk == 'F' || vk == 'E' || vk == 0xC0)) ||
-                (mods == (ModifierKeys.Control | ModifierKeys.Shift) && (vk == 0x09 || vk == 'T'));
+                (mods == (ModifierKeys.Control | ModifierKeys.Shift) && (vk == 0x09 || vk == 'T' || vk == 0x21 || vk == 0x22));
             if ((_selectedTab?.BrowserHost.IsNativeEditControlFocused() ?? false) &&
                 !windowShortcut)
             {
@@ -1936,6 +1963,18 @@ namespace LeafTab.Views
                 if (vk == 0x09) // Ctrl+Shift+Tab
                 {
                     SwitchRelativeTab(-1);
+                    handled = true;
+                    return;
+                }
+                if (vk == 0x21) // Ctrl+Shift+PageUp: move active tab left
+                {
+                    MoveSelectedTabByOffset(-1);
+                    handled = true;
+                    return;
+                }
+                if (vk == 0x22) // Ctrl+Shift+PageDown: move active tab right
+                {
+                    MoveSelectedTabByOffset(+1);
                     handled = true;
                     return;
                 }
@@ -2073,9 +2112,7 @@ namespace LeafTab.Views
             {
                 if (e.ClickCount == 2)
                 {
-                    _tabReorderCandidate = null;
-                    _isReorderingTab = false;
-                    _isTabTearOutArmed = false;
+                    TabDragCoordinator.Shared.CancelActiveDrag(animateFlyBack: false);
                     fe.Cursor = null;
                     e.Handled = true;
                     CloseTab(tab);
@@ -2083,122 +2120,30 @@ namespace LeafTab.Views
                 }
 
                 ActivateTab(tab, focusNativeView: true);
-                _tabReorderCandidate = tab;
-                _tabReorderStartPt = e.GetPosition(TabsItemsControl);
-                _isReorderingTab = false;
-                _isTabTearOutArmed = false;
-                fe.CaptureMouse();
+                TabDragCoordinator.Shared.BeginTabPress(this, tab, fe, e);
                 e.Handled = true;
             }
         }
 
         private void TabPill_MouseMove(object sender, MouseEventArgs e)
         {
-            if (_tabReorderCandidate == null || e.LeftButton != MouseButtonState.Pressed)
-                return;
-
-            Point currentPt = e.GetPosition(TabsItemsControl);
-
-            bool outsideVertically = _tabs.Count > 1 &&
-                                     (currentPt.Y < -36.0 || currentPt.Y > TabStripHeightDip + 42.0);
-            if (outsideVertically != _isTabTearOutArmed)
+            if (sender is FrameworkElement fe)
             {
-                _isTabTearOutArmed = outsideVertically;
-                if (sender is FrameworkElement pillFe)
-                {
-                    pillFe.Cursor = outsideVertically ? Cursors.SizeAll : null;
-                }
-                if (outsideVertically)
-                {
-                    SetTransientStatus("松开鼠标即可将此标签页拆分为独立新窗口");
-                }
-            }
-
-            if (outsideVertically)
-                return;
-
-            if (!_isReorderingTab && Math.Abs(currentPt.X - _tabReorderStartPt.X) >= 10.0)
-            {
-                _isReorderingTab = true;
-            }
-
-            if (!_isReorderingTab || _tabs.Count <= 1)
-                return;
-
-            int currentIdx = _tabs.IndexOf(_tabReorderCandidate);
-            if (currentIdx < 0)
-                return;
-
-            for (int i = 0; i < _tabs.Count; i++)
-            {
-                if (i == currentIdx)
-                    continue;
-
-                if (TabsItemsControl.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement container &&
-                    container.ActualWidth > 0)
-                {
-                    Point topLeft = container.TranslatePoint(new Point(0, 0), TabsItemsControl);
-                    double midX = topLeft.X + container.ActualWidth * 0.5;
-
-                    if ((i < currentIdx && currentPt.X < midX) ||
-                        (i > currentIdx && currentPt.X > midX))
-                    {
-                        _tabs.Move(currentIdx, i);
-                        ScheduleSessionSave();
-                        break;
-                    }
-                }
+                TabDragCoordinator.Shared.OnTabMouseMove(this, fe, e);
             }
         }
 
         private void TabPill_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
         {
-            ExplorerTabItem? candidate = _tabReorderCandidate;
-            bool shouldTearOut = _isTabTearOutArmed && candidate != null && _tabs.Count > 1;
-
-            if (sender is FrameworkElement fe)
+            if (sender is FrameworkElement fe && TabDragCoordinator.Shared.IsDragActive)
             {
-                fe.Cursor = null;
-                if (fe.IsMouseCaptured)
-                {
-                    fe.ReleaseMouseCapture();
-                }
-            }
-
-            _tabReorderCandidate = null;
-            _isReorderingTab = false;
-            _isTabTearOutArmed = false;
-
-            if (shouldTearOut && candidate != null)
-            {
-                Point? dropTopLeftDip = null;
-                if (NativeMethods.GetCursorPos(out POINT cursorPx))
-                {
-                    DpiScale dpi = VisualTreeHelper.GetDpi(this);
-                    double dipX = cursorPx.X / Math.Max(0.1, dpi.DpiScaleX) - 96.0;
-                    double dipY = cursorPx.Y / Math.Max(0.1, dpi.DpiScaleY) - 20.0;
-                    dropTopLeftDip = new Point(dipX, dipY);
-                }
-
+                TabDragCoordinator.Shared.CompleteTabDrag(this, fe);
                 e.Handled = true;
-                _ = MoveTabToNewWindowAsync(candidate, dropTopLeftDip);
             }
         }
 
         private void TabPill_LostMouseCapture(object sender, MouseEventArgs e) =>
-            CancelTabReorder(sender as FrameworkElement);
-
-        private void CancelTabReorder(FrameworkElement? pill)
-        {
-            _tabReorderCandidate = null;
-            _isReorderingTab = false;
-            _isTabTearOutArmed = false;
-            if (pill != null)
-            {
-                pill.Cursor = null;
-                if (pill.IsMouseCaptured) pill.ReleaseMouseCapture();
-            }
-        }
+            TabDragCoordinator.Shared.OnLostMouseCapture(this, sender as FrameworkElement);
 
         private void BookmarkScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
         {
@@ -2211,6 +2156,12 @@ namespace LeafTab.Views
 
         private void TabPill_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
         {
+            if (TabDragCoordinator.Shared.ShouldSuppressContextMenu())
+            {
+                e.Handled = true;
+                return;
+            }
+
             if (sender is not FrameworkElement fe || fe.DataContext is not ExplorerTabItem tab)
                 return;
 
@@ -2233,6 +2184,46 @@ namespace LeafTab.Views
             };
             miMoveToWin.Click += async (_, _) => await MoveTabToNewWindowAsync(tab);
             menu.Items.Add(miMoveToWin);
+
+            var otherVisibleWindows = new List<MainWindow>();
+            if (App.CurrentApp != null)
+            {
+                foreach (MainWindow w in App.CurrentApp.ManagedWindows)
+                {
+                    if (!ReferenceEquals(w, this) && w.IsVisible && !w.IsClosingOrClosed && w.Tabs.Count > 0)
+                    {
+                        otherVisibleWindows.Add(w);
+                    }
+                }
+            }
+
+            var miMoveToOther = new MenuItem
+            {
+                Header = "移动到其他窗口",
+                IsEnabled = otherVisibleWindows.Count > 0
+            };
+            for (int i = 0; i < otherVisibleWindows.Count; i++)
+            {
+                MainWindow targetWin = otherVisibleWindows[i];
+                string activeTitle = targetWin.SelectedTab?.Title ?? targetWin.Tabs[0].Title;
+                string safeTitle = activeTitle.Replace("_", "__");
+                var subItem = new MenuItem
+                {
+                    Header = $"{safeTitle}（{targetWin.Tabs.Count} 个标签）"
+                };
+                subItem.Click += async (_, _) =>
+                    await MergeTabIntoWindowAsync(tab, targetWin, targetWin.Tabs.Count, allowSingleTabTransfer: true);
+                miMoveToOther.Items.Add(subItem);
+            }
+            menu.Items.Add(miMoveToOther);
+
+            var miMergeAll = new MenuItem
+            {
+                Header = "合并所有窗口到此窗口",
+                IsEnabled = otherVisibleWindows.Count > 0
+            };
+            miMergeAll.Click += async (_, _) => await MergeAllOtherWindowsIntoThisAsync();
+            menu.Items.Add(miMergeAll);
 
             var miOpenInWin = new MenuItem
             {
@@ -2971,7 +2962,7 @@ namespace LeafTab.Views
             };
             menu.Items.Add(miOpenDiagLogs);
 
-            string appVer = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.0";
+            string appVer = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.8.0";
             var miAboutVer = new MenuItem
             {
                 Header = $"版本 LeafTab v{appVer} (x64)",
@@ -3402,6 +3393,7 @@ namespace LeafTab.Views
 
         private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
         {
+            TabDragCoordinator.Shared.NotifyWindowClosingOrClosed(this);
             if (_skipSessionPersistence || _forceExitProcess || !_enableWarmStandby)
                 return;
 
@@ -3448,6 +3440,12 @@ namespace LeafTab.Views
 
         private void MainWindow_Closed(object? sender, EventArgs e)
         {
+            TabDragCoordinator.Shared.NotifyWindowClosingOrClosed(this);
+            if (_cachedTabStripPanel != null)
+            {
+                _cachedTabStripPanel.LayoutSlotsUpdated -= TabStripPanel_LayoutSlotsUpdated;
+                _cachedTabStripPanel = null;
+            }
             _shellViewRegistration.Dispose();
             if (_sharedStore != null) _sharedStore.Changed -= SharedConfigurationChanged;
             AddressSuggestPopup.IsOpen = false;
