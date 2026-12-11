@@ -2,15 +2,24 @@
 
 **[获取最新稳定版](https://github.com/Fahaxiki123/LeafTab/releases/latest)** · [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)
 
-截至 **2026-12-09** 已核对发布版本：**v0.9.0 软件内检查更新与原地静默升级版**（2026-12-09 发布）。
+截至 **2026-12-11** 已核对发布版本：**v0.10.0 云雾设置窗、零位移极简搜索、预览提速与液态玻璃动效版**（2026-12-11 发布）。
 
-**[下载 v0.9.0 Windows x64 安装包](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.9.0/LeafTab-v0.9.0-Setup-x64.exe)** · [版本说明](https://github.com/Fahaxiki123/LeafTab/releases/tag/v0.9.0) · [SHA-256 校验文件](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.9.0/SHA256SUMS.txt) · [同版本源码](https://github.com/Fahaxiki123/LeafTab/tree/v0.9.0)
+**[下载 v0.10.0 Windows x64 安装包](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.10.0/LeafTab-v0.10.0-Setup-x64.exe)** · [版本说明](https://github.com/Fahaxiki123/LeafTab/releases/tag/v0.10.0) · [SHA-256 校验文件](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.10.0/SHA256SUMS.txt) · [同版本源码](https://github.com/Fahaxiki123/LeafTab/tree/v0.10.0)
 
-一款面向 **Windows 10 x64（1903~22H2）与 Windows 11 x64** 的轻量级、无广告、零注入多标签资源管理器。
+一款面向 **Windows 10 x64（1903~22H2）与 Windows 11 x64** 的轻量级、无广告、免管理员纯 HKCU 集成多标签资源管理器（设置窗内置可选「保守兼容模式」可按需禁用进程内桥接）。
 
-内部直接托管 Windows 官方公开的 `IExplorerBrowser`（`SHELLDLL_DefView`）原生视图控件，外层基于 `.NET Framework 4.8 + WPF` 打造简约高级的 **Apple 风「极简云雾」液态玻璃（Liquid Glass）** 功能区、自适应圆弧连接标签栏（空间不足时可横向滚动并使用标签列表）、极简无框悬浮命令栏、SF Symbols 双色调分层矢量图标体系、可交互面包屑与异步搜索舱。提供轻量级 **图形化一键安装包（约 547.5 KiB）**，支持软件内检查更新与原地静默升级，基于系统自带运行时，零第三方 DLL 依赖。
+内部直接托管 Windows 官方公开的 `IExplorerBrowser`（`SHELLDLL_DefView`）原生视图控件，外层基于 `.NET Framework 4.8 + WPF` 打造简约高级的 **Apple 风「极简云雾」液态玻璃（Liquid Glass）** 功能区、自适应圆弧连接标签栏（空间不足时可横向滚动并使用标签列表）、极简无框悬浮命令栏、SF Symbols 双色调分层矢量图标体系、可交互面包屑与异步搜索舱。提供轻量级 **图形化一键安装包（约 602.5 KiB）**，支持软件内检查更新与原地静默升级，基于系统自带运行时，零第三方 DLL 依赖。
 
 ---
+
+## 0.10.0 更新内容
+
+- **独立 Fluent 2 × 云雾玻璃设置窗与 `⋯` 菜单瘦身**：新增独立设置窗口（`Ctrl + ,` 或 `⋯ → 设置…`），左侧 6 大分区覆盖「常规」「系统集成」「搜索」「预览」「快捷键」「关于与更新」；支持默认新标签页位置、外部重复目录复用开关、自定义 7 项高频快捷键、4 层系统集成健康面板与可选「保守兼容模式」；`⋯` 菜单精简低频选项，同时 `AppConfig` 全量支持 `IExtensibleDataObject` 跨版本向前兼容。
+- **零位移极简搜索（Fusion 1 Search Morph）**：聚焦搜索框或存在活跃筛选条件时，Row 2 固定 `42 px` 命令栏原地变形为类型单选互斥胶囊（`全部 / 图片 / 文档 / 代码 / 文件夹`）及时间/大小筛选下拉，实现严格 `0 px` 列表位移；支持零点击键盘流（`Tab` / `Shift + Tab` 切类型、`Alt + 1~5` 直达类型、`Alt + T` 循环时间、空框 `Backspace` 逐级清除、`Esc` 退出）与中文自然搜索词（`dm:今天` / `昨天` / `本周` / `本月` 与 `size:空`）。
+- **剪贴板内容统一快捷键粘贴为文件（默认 `Ctrl + Shift + S`）**：无需弹窗即可将剪贴板图片（保留透明通道并自动修复 Win32 32 位全零 Alpha DIB 问题）或纯文本（UTF-8 无 BOM）以 `FileMode.CreateNew` 原子落盘为 `.png` / `.txt`，自动选中新建文件并进入行内重命名，完全不干扰原生 `Ctrl + V` 文件复制粘贴；支持在设置窗切换时间戳/固定命名风格与自定义快捷键。
+- **预览窗格性能优化与 HTML 网页摘要卡**：引入 12 项 LRU 预览缓存、70 ms 选区防抖让帧、120 ms 防闪白宽限期、16 KB 首屏快显与 512 字符超长单行截断，大文件切换零卡顿；新增 `.html` / `.htm` 网页摘要卡（线性提取 `<title>` 与正文纯文本摘要，并支持一键按需切换「源码」视图）。
+- **事件驱动选中响应与 iOS 风格液态玻璃动效精修**：接入标准 `DShellFolderViewEvents`（`DirectUIHWND` 兜底）将选区/状态同步延迟由 350 ms 轮询压缩至 `< 16 ms`；切换标签先显示并同步新页签后再隐藏旧页签，彻底消除 1 帧白闪；升级为 210 ms 新标签展开、200 ms 平滑标签收合与后台非阻塞 COM 释放；全界面统一 iOS 物理胶囊开关、按压微缩回弹、液态玻璃菜单展开、Push/Pop 方向面包屑及平滑侧栏/书签栏过渡。
+- **安全边界与工程基建加固**：命名管道强制附加 `PIPE_REJECT_REMOTE_CLIENTS` 杜绝远程连接；原生 `LeafTabExplorerBridge.dll` 升级为 `RtlGetVersion` 真实系统版本探测与 SEH 熔断守卫；更新服务新增零依赖 `.NET 4.8` `ECDsaCng` 分离签名验证底座（面向可选 `SHA256SUMS.txt.sig` 并完全向后兼容现行 SHA-256 Releases）；新增 GitHub Actions Windows x64 CI（`.github/workflows/ci.yml`）并同步更新兼容性验收基线。
 
 ## 0.9.0 更新内容
 
@@ -118,9 +127,9 @@
 
 ## 下载与安装
 
-前往 [**最新稳定版下载页**](https://github.com/Fahaxiki123/LeafTab/releases/latest) 获取当前发布。上方 v0.9.0 安装包、校验文件和源码均固定到同一版本；后续升级可直接在软件内 `⋯ → 检查更新…` 一键完成，或使用最新稳定版入口，查找旧版使用 [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)。
+前往 [**最新稳定版下载页**](https://github.com/Fahaxiki123/LeafTab/releases/latest) 获取当前发布。上方 v0.10.0 安装包、校验文件和源码均固定到同一版本；后续升级可直接在软件内 `Ctrl + ,` →「关于与更新」一键检查完成，或使用最新稳定版入口，查找旧版使用 [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)。
 
-- **已核对的 v0.9.0 图形化安装包**：[LeafTab-v0.9.0-Setup-x64.exe](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.9.0/LeafTab-v0.9.0-Setup-x64.exe)（约 547.5 KiB）
+- **已核对的 v0.10.0 图形化安装包**：[LeafTab-v0.10.0-Setup-x64.exe](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.10.0/LeafTab-v0.10.0-Setup-x64.exe)（约 602.5 KiB）
   - 纯用户态免管理员权限安装（默认安装至 `%LOCALAPPDATA%\Programs\LeafTab`），支持自定义安装路径与覆盖升级；
   - 安装向导内可一键勾选**「设为默认资源管理器（接管文件夹与 Win+E）」**、**「添加文件夹右键菜单」**与**「桌面/开始菜单快捷方式」**；
   - 支持在 Windows **「设置 → 应用 → 安装的应用」**中一键干净卸载，卸载时自动恢复系统默认文件夹打开方式，不留任何损坏关联。
@@ -170,7 +179,10 @@
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` / 标签栏滚轮 | 循环切换标签页 |
 | `Ctrl + L` / `Alt + D` / `F4` | 聚焦编辑路径（支持 `Tab` 逐级补全子目录与输入 `wt` / `cmd` / `powershell` / `code .`） |
 | `` Ctrl + ` `` | 在当前文件夹位置打开终端（优先 Windows Terminal，自动回退 PowerShell） |
-| `Ctrl + F` / `Ctrl + E` | 聚焦右侧异步目录搜索框（原生支持 `ext:` / `size:` / `dm:` / `type:` / `folder:` / `path:` / `regex:` 与 `|` 组合筛选） |
+| `Ctrl + ,` | 打开 Fluent 2 × 云雾玻璃设置窗口（常规 / 系统集成 / 搜索 / 预览 / 快捷键 / 关于与更新） |
+| `Ctrl + Shift + S`（可自定义） | 将剪贴板图片（`.png`）或纯文本（`.txt`）原子粘贴为当前目录文件并自动进入重命名 |
+| `Ctrl + F` / `Ctrl + E` | 聚焦右侧异步目录搜索框并触发 Row 2 零位移筛选栏（支持 `ext:` / `size:` / `dm:` / `type:` / `folder:` / `path:` / `regex:`、中文词 `今天/本周/本月/空` 与 `|` 组合筛选） |
+| 搜索框内 `Tab` / `Shift + Tab` / `Alt + 1~5` / `Alt + T` / `Backspace` | 零点击切换文件类型筛选、循环修改时间、空框逐级清除筛选（`Esc` 一键退出搜索） |
 | `Ctrl + Enter`（搜索结果视图中） | 在新标签页打开选中搜索结果所在文件夹并自动高亮定位该文件 |
 | `Ctrl + D` | 将当前目录加入/移出书签栏 |
 | `Ctrl + Shift + B` | 显示 / 隐藏书签栏 |
@@ -220,7 +232,7 @@ msbuild LeafTab.sln /t:Restore,Build /p:Configuration=Release /p:Platform=x64
 编译产物位于：
 ```text
 src\LeafTab\bin\x64\Release\net48\LeafTab.exe                              # 主程序编译产物（由安装包自动压缩内嵌）
-src\LeafTab.Setup\bin\x64\Release\net48\LeafTab-v0.9.0-Setup-x64.exe       # 图形化一键安装包（内嵌压缩主程序与卸载向导）
+src\LeafTab.Setup\bin\x64\Release\net48\LeafTab-v0.10.0-Setup-x64.exe      # 图形化一键安装包（内嵌压缩主程序与卸载向导）
 ```
 
 ---

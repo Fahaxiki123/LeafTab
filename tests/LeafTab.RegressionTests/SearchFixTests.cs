@@ -8,11 +8,13 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
 using LeafTab.Controls;
 using LeafTab.Interop;
 using LeafTab.Models;
 using LeafTab.Services;
+using LeafTab.Views;
 
 namespace LeafTab.RegressionTests
 {
@@ -289,6 +291,208 @@ namespace LeafTab.RegressionTests
                     FastFileSearchService.ParseQuery("ext:txt"), (_, _) => Check(false, "Canceled scan should not emit batches."),
                     Stopwatch.StartNew(), canceled.Token);
                 Check(report.MatchedCount == 0 && !report.IsTruncated);
+            });
+
+            Test("Chinese dm: and size: aliases match identically to English search filters", () =>
+            {
+                string root = MakeDirectory("search-cn-aliases");
+                string todayFile = Path.Combine(root, "today.txt");
+                string yesterdayFile = Path.Combine(root, "yesterday.txt");
+                string oldFile = Path.Combine(root, "old.txt");
+                string emptyFile = Path.Combine(root, "zero.txt");
+
+                DateTime todayNoon = DateTime.Now.Date.AddHours(1);
+                if (todayNoon > DateTime.Now) todayNoon = DateTime.Now;
+                File.WriteAllText(todayFile, "non-empty-today");
+                File.SetLastWriteTime(todayFile, todayNoon);
+                File.WriteAllText(yesterdayFile, "non-empty-yesterday");
+                File.SetLastWriteTime(yesterdayFile, DateTime.Now.Date.AddDays(-1).AddHours(12));
+                File.WriteAllText(oldFile, "non-empty-old");
+                File.SetLastWriteTime(oldFile, new DateTime(2020, 1, 15, 12, 0, 0));
+                File.WriteAllText(emptyFile, string.Empty);
+                File.SetLastWriteTime(emptyFile, todayNoon);
+
+                using var disabled = new EverythingIpcClient("LeafTabMissing_" + Guid.NewGuid().ToString("N"));
+                var native = new FastFileSearchService(disabled);
+
+                (string Cn, string En)[] pairs =
+                {
+                    ("dm:今天", "dm:today"),
+                    ("dm:昨天", "dm:yesterday"),
+                    ("dm:本周", "dm:thisweek"),
+                    ("dm:本月", "dm:thismonth"),
+                    ("size:空", "size:empty")
+                };
+
+                foreach (var pair in pairs)
+                {
+                    FastFileSearchService.ParsedSearchQuery parsedCn = FastFileSearchService.ParseQuery(pair.Cn);
+                    Check(!parsedCn.HasUnsupportedNativeSyntax, "Chinese alias marked unsupported: " + pair.Cn);
+                    string[] actual = SearchFixPaths(native, pair.Cn, root, out _);
+                    string[] expected = SearchFixPaths(native, pair.En, root, out _);
+                    Check(actual.SequenceEqual(expected, StringComparer.OrdinalIgnoreCase),
+                        $"Chinese alias mismatch: {pair.Cn} != {pair.En}");
+                }
+
+                string[] todayHits = SearchFixPaths(native, "dm:今天", root, out _);
+                Check(todayHits.Contains(todayFile, StringComparer.OrdinalIgnoreCase) &&
+                      todayHits.Contains(emptyFile, StringComparer.OrdinalIgnoreCase) &&
+                      !todayHits.Contains(yesterdayFile, StringComparer.OrdinalIgnoreCase) &&
+                      !todayHits.Contains(oldFile, StringComparer.OrdinalIgnoreCase));
+
+                string[] yesterdayHits = SearchFixPaths(native, "dm:昨天", root, out _);
+                Check(yesterdayHits.Length == 1 &&
+                      string.Equals(yesterdayHits[0], yesterdayFile, StringComparison.OrdinalIgnoreCase));
+
+                string[] emptyHits = SearchFixPaths(native, "size:空", root, out _);
+                Check(emptyHits.Length == 1 &&
+                      string.Equals(emptyHits[0], emptyFile, StringComparison.OrdinalIgnoreCase));
+            });
+
+            Test("ComposeEffectiveSearchQuery appends filter tokens without duplicating explicit user syntax", () =>
+            {
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("", SearchTypeFilter.All, SearchDateFilter.Any, SearchSizeFilter.Any) == "");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("  report  ", SearchTypeFilter.All, SearchDateFilter.Any, SearchSizeFilter.Any) == "report");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("report", SearchTypeFilter.Image, SearchDateFilter.Today, SearchSizeFilter.Over10MB)
+                    == "report type:image dm:today size:>10mb");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("", SearchTypeFilter.Document, SearchDateFilter.ThisWeek, SearchSizeFilter.Over100MB)
+                    == "type:doc dm:thisweek size:>100mb");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("", SearchTypeFilter.Code, SearchDateFilter.ThisMonth, SearchSizeFilter.Empty)
+                    == "type:code dm:thismonth size:empty");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("", SearchTypeFilter.Folder, SearchDateFilter.Any, SearchSizeFilter.Any)
+                    == "folder:");
+
+                // Preserve explicit user syntax without duplicating conflicting or redundant operators
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("report type:code", SearchTypeFilter.Image, SearchDateFilter.Today, SearchSizeFilter.Any)
+                    == "report type:code dm:today");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("folder:src", SearchTypeFilter.Image, SearchDateFilter.Any, SearchSizeFilter.Any)
+                    == "folder:src");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("dir:docs", SearchTypeFilter.Document, SearchDateFilter.Any, SearchSizeFilter.Any)
+                    == "dir:docs");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("kind:doc", SearchTypeFilter.Code, SearchDateFilter.Any, SearchSizeFilter.Any)
+                    == "kind:doc");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("notes dm:今天", SearchTypeFilter.All, SearchDateFilter.ThisWeek, SearchSizeFilter.Any)
+                    == "notes dm:今天");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("notes date:2026", SearchTypeFilter.All, SearchDateFilter.Today, SearchSizeFilter.Any)
+                    == "notes date:2026");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery("notes size:空", SearchTypeFilter.All, SearchDateFilter.Any, SearchSizeFilter.Over10MB)
+                    == "notes size:空");
+                Check(FastFileSearchService.ComposeEffectiveSearchQuery(@"C:\work", SearchTypeFilter.Image, SearchDateFilter.Any, SearchSizeFilter.Any)
+                    == @"C:\work type:image");
+
+                foreach (string composed in new[]
+                {
+                    FastFileSearchService.ComposeEffectiveSearchQuery("report", SearchTypeFilter.Image, SearchDateFilter.Today, SearchSizeFilter.Over10MB),
+                    FastFileSearchService.ComposeEffectiveSearchQuery("", SearchTypeFilter.Document, SearchDateFilter.ThisWeek, SearchSizeFilter.Over100MB),
+                    FastFileSearchService.ComposeEffectiveSearchQuery("", SearchTypeFilter.Code, SearchDateFilter.ThisMonth, SearchSizeFilter.Empty),
+                    FastFileSearchService.ComposeEffectiveSearchQuery("", SearchTypeFilter.Folder, SearchDateFilter.Today, SearchSizeFilter.Any)
+                })
+                {
+                    Check(!FastFileSearchService.ParseQuery(composed).HasUnsupportedNativeSyntax,
+                        "Composed query failed native parsing: " + composed);
+                }
+            });
+
+            Test("Search filter cycling, single-select toggle, Backspace step-clear, and morph bar stay consistent", () =>
+            {
+                // Forward & reverse type cycling
+                SearchTypeFilter curType = SearchTypeFilter.All;
+                SearchTypeFilter[] expectedForward =
+                {
+                    SearchTypeFilter.Image,
+                    SearchTypeFilter.Document,
+                    SearchTypeFilter.Code,
+                    SearchTypeFilter.Folder,
+                    SearchTypeFilter.All
+                };
+                foreach (SearchTypeFilter expected in expectedForward)
+                {
+                    curType = MainWindow.CycleSearchTypeFilter(curType, reverse: false);
+                    Check(curType == expected, $"Forward cycle expected {expected}, got {curType}");
+                }
+                Check(MainWindow.CycleSearchTypeFilter(SearchTypeFilter.All, reverse: true) == SearchTypeFilter.Folder);
+                Check(MainWindow.CycleSearchTypeFilter(SearchTypeFilter.Folder, reverse: true) == SearchTypeFilter.Code);
+
+                // Mutually exclusive toggle; clicking already-active non-All resets to All
+                Check(MainWindow.ToggleSearchTypeFilter(SearchTypeFilter.All, SearchTypeFilter.Image) == SearchTypeFilter.Image);
+                Check(MainWindow.ToggleSearchTypeFilter(SearchTypeFilter.Image, SearchTypeFilter.Code) == SearchTypeFilter.Code);
+                Check(MainWindow.ToggleSearchTypeFilter(SearchTypeFilter.Code, SearchTypeFilter.Code) == SearchTypeFilter.All);
+                Check(MainWindow.ToggleSearchTypeFilter(SearchTypeFilter.Image, SearchTypeFilter.All) == SearchTypeFilter.All);
+
+                // Date cycling (Alt+T)
+                Check(MainWindow.CycleSearchDateFilter(SearchDateFilter.Any) == SearchDateFilter.Today);
+                Check(MainWindow.CycleSearchDateFilter(SearchDateFilter.Today) == SearchDateFilter.ThisWeek);
+                Check(MainWindow.CycleSearchDateFilter(SearchDateFilter.ThisWeek) == SearchDateFilter.ThisMonth);
+                Check(MainWindow.CycleSearchDateFilter(SearchDateFilter.ThisMonth) == SearchDateFilter.Any);
+
+                // Backspace step-clear order: Size -> Date -> Type
+                IntPtr pcPidl = PidlManager.CreateThisPcPidl();
+                try
+                {
+                    using var tab = new ExplorerTabItem(pcPidl);
+                    Check(!tab.HasActiveSearchFilters);
+                    tab.SearchTypeFilter = SearchTypeFilter.Code;
+                    tab.SearchDateFilter = SearchDateFilter.Today;
+                    tab.SearchSizeFilter = SearchSizeFilter.Over10MB;
+                    Check(tab.HasActiveSearchFilters);
+
+                    Check(MainWindow.TryClearOneSearchFilterStep(tab));
+                    Check(tab.SearchSizeFilter == SearchSizeFilter.Any &&
+                          tab.SearchDateFilter == SearchDateFilter.Today &&
+                          tab.SearchTypeFilter == SearchTypeFilter.Code);
+
+                    Check(MainWindow.TryClearOneSearchFilterStep(tab));
+                    Check(tab.SearchSizeFilter == SearchSizeFilter.Any &&
+                          tab.SearchDateFilter == SearchDateFilter.Any &&
+                          tab.SearchTypeFilter == SearchTypeFilter.Code);
+
+                    Check(MainWindow.TryClearOneSearchFilterStep(tab));
+                    Check(tab.SearchSizeFilter == SearchSizeFilter.Any &&
+                          tab.SearchDateFilter == SearchDateFilter.Any &&
+                          tab.SearchTypeFilter == SearchTypeFilter.All &&
+                          !tab.HasActiveSearchFilters);
+
+                    Check(!MainWindow.TryClearOneSearchFilterStep(tab));
+
+                    tab.SearchTypeFilter = SearchTypeFilter.Image;
+                    tab.SearchDateFilter = SearchDateFilter.ThisMonth;
+                    tab.SearchSizeFilter = SearchSizeFilter.Empty;
+                    tab.ResetSearchFilters();
+                    Check(!tab.HasActiveSearchFilters);
+
+                    // Zero-shift Row 2 morph visibility & label sync check
+                    WithReviewWindow(win =>
+                    {
+                        WindowField("_selectedTab").SetValue(win, tab);
+                        try
+                        {
+                            var normalGrid = (UIElement)win.FindName("CommandBarNormalGrid");
+                            var filterGrid = (UIElement)win.FindName("SearchFilterBarGrid");
+                            var dateText = (TextBlock)win.FindName("SearchFilterDateText");
+                            var sizeText = (TextBlock)win.FindName("SearchFilterSizeText");
+                            MethodInfo syncMorph = WindowMethod("SyncSearchFilterBarForActiveTab");
+
+                            syncMorph.Invoke(win, new object?[] { null });
+                            Check(normalGrid.Visibility == Visibility.Visible && filterGrid.Visibility == Visibility.Collapsed);
+
+                            tab.SearchTypeFilter = SearchTypeFilter.Image;
+                            tab.SearchDateFilter = SearchDateFilter.Today;
+                            tab.SearchSizeFilter = SearchSizeFilter.Over10MB;
+                            syncMorph.Invoke(win, new object?[] { null });
+                            Check(normalGrid.Visibility == Visibility.Collapsed && filterGrid.Visibility == Visibility.Visible);
+                            Check(dateText.Text == "今天" && sizeText.Text == "> 10 MB");
+
+                            WindowField("_enableSearchCommandBarMorph").SetValue(win, false);
+                            syncMorph.Invoke(win, new object?[] { null });
+                            Check(normalGrid.Visibility == Visibility.Visible && filterGrid.Visibility == Visibility.Collapsed);
+                        }
+                        finally
+                        {
+                            WindowField("_selectedTab").SetValue(win, null);
+                        }
+                    });
+                }
+                finally { PidlManager.Free(ref pcPidl); }
             });
         }
 

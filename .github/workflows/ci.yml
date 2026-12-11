@@ -1,0 +1,51 @@
+name: LeafTab CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build x64 Release & Regression Tests
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build LeafTab solution (x64 Release, including native ExplorerBridge)
+        run: |
+          dotnet build LeafTab.sln -c Release -p:Platform=x64 -v minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run offline regression test suite
+        env:
+          LEAFTAB_TEST_ROOT: ${{ runner.temp }}\leaftab-ci-fixtures
+        run: |
+          $exe = Join-Path $PWD 'tests\LeafTab.RegressionTests\bin\x64\Release\net48\LeafTab.RegressionTests.exe'
+          if (-not (Test-Path -LiteralPath $exe)) {
+            throw "Regression test binary not found: $exe"
+          }
+          & $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload x64 setup installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: leaftab-setup-x64
+          path: src/LeafTab.Setup/bin/x64/Release/net48/LeafTab-v*-Setup-x64.exe
+          if-no-files-found: error
+          retention-days: 14

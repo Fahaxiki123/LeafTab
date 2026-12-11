@@ -1,3 +1,39 @@
+# LeafTab 0.10.0 发布验收（2026-12-11）
+
+- 正式版本主程序（`LeafTab.csproj`）、安装器（`LeafTab.Setup.csproj`）、清单、诊断标题、版本号常量与回归断言统一升级为 `0.10.0`。干净 `Release | x64`（`--no-incremental`）构建 `0` 警告、`0` 错误（自动编译 x64 原生 `LeafTabExplorerBridge.dll` 并嵌入 `LeafTab.exe`，同步打包生成 `LeafTab-v0.10.0-Setup-x64.exe`）。
+- 自动化验收（Windows 11 x64，全量最终构建产物）：
+  - 常规回归 `181/181`（涵盖 Step 1 与 Step 2 全部新增用例：安全与 COM 守卫、事件驱动选区/无白闪切页/方向面包屑、Row 2 零位移搜索与中文别名、自定义快捷键、`ClipboardPasteFileService` 原子落盘与 32 位 DIB Alpha 修复、`AppConfig` `IExtensibleDataObject` 向前兼容等）；
+  - 5 套可离线/离屏运行的原生回归合计 `44/44`（`--external-selection-native` `6/6`、`--search-navigation-native` `12/12`、`--search-history-native` `15/15`、`--window-search-native` `5/5`、`--focus-navigation-native` `6/6`）；
+  - 内置原生自检 `LeafTab.exe --self-test` 返回退出码 `0`、`## RESULT: PASS`（50 轮标签循环收尾 `GDI=218, USER=341, PrivateBytes=217.2 MB`，`NarrowWindowTabOverflow` 实测 `Inside=True`）；
+  - WPF STA 运行时绑定与动效冒烟（启用 `PresentationTraceSources.DataBindingSource` 与 `AnimationSource` Warning 级别）：实例化 `SettingsWindow`（全部 6 分页切换、物理胶囊开关与折叠面板）、`UpdateDialog` 与 `LiquidGlassContextMenuStyle` 展开动效，`0` 绑定警告、`0` 动效警告、`0` 运行时异常。
+- 核心变更摘要：
+  - **独立 Fluent 2 × 云雾玻璃设置窗与 `⋯` 菜单瘦身**：`Ctrl + ,` 打开 6 分页设置窗（`常规` / `系统集成` / `搜索` / `预览` / `快捷键` / `关于与更新`），含 4 层系统集成健康面板、可选保守兼容模式、默认新标签页位置与外部目录复用配置；
+  - **Row 2 零位移搜索形态切换（Fusion 1 Search Morph）**：固定 `42 px` 高度原地切换类型单选胶囊与时间/大小下拉，支持 `Tab` / `Shift + Tab` / `Alt + 1~5` / `Alt + T` / 空框 `Backspace` 零点击键盘操作及中文别名（`今天` / `昨天` / `本周` / `本月` / `空`）；
+  - **剪贴板粘贴为文件（默认 `Ctrl + Shift + S`）与自定义快捷键**：支持剪贴板 PNG/位图与纯文本零弹窗原子落盘并自动选中进入内联重命名；
+  - **预览提速与 HTML 网页摘要卡**：12 项 LRU 缓存、70 ms 防抖让帧、120 ms 防闪白宽限期、16 KB 首屏快显与 `.html/.htm` `<title>` 摘要卡；
+  - **事件驱动选区同步与 iOS 风格液态玻璃动效精修**：`DShellFolderViewEvents` + `DirectUIHWND` `< 16 ms` 选区响应、无白闪标签切换、210 ms 展开 / 200 ms 平滑收合、iOS 物理胶囊开关、按压微缩回弹、液态菜单展开、Push/Pop 方向面包屑及书签栏/预览侧栏平滑过渡；
+  - **安全与基建加固**：`PIPE_REJECT_REMOTE_CLIENTS`、`ExplorerBridge.cpp` `RtlGetVersion` + SEH 守卫、零依赖 `.NET 4.8` `ECDsaCng` 可选 `SHA256SUMS.txt.sig` 验签与 GitHub Actions x64 CI（`.github/workflows/ci.yml`）。
+- 覆盖安装与构建产物校验值：
+  - 实机干净静默覆盖安装至 `%LOCALAPPDATA%\Programs\LeafTab` 验证通过（退出码 `0`，`DisplayVersion = 0.10.0`，保留默认资源管理器接管、右键菜单与快捷方式，安装目录 `LeafTab.exe` SHA-256 与构建产物 100% 一致）；
+  - `LeafTab-v0.10.0-Setup-x64.exe`：`616,960` 字节（`602.5 KiB`），SHA-256 `286bc9421ab2dd5c58c8fffad6cd814653266b3ec26d39e7d09a20fb7d9ea162`
+  - 内嵌主程序 `LeafTab.exe`：`1,056,256` 字节（`1,031.5 KiB`，GZip 压缩后 `497,356` 字节），SHA-256 `33293bc0bf1211a8439107400e7e50ee1f25a12eddec7cd4d66ced1b361c040b`
+- 范围边界：隔离测试桌面环境不支持跨桌面核验 `IShellWindows` 实时注册，因此 `--shell-selection-native` 仍需在真实交互桌面（`WinSta0\Default`）单独执行实机验证；本轮未在 Windows 10 或多屏混合 DPI 环境下做实机复测，安装包暂未进行 Authenticode 代码签名。
+
+---
+
+# LeafTab 0.9.0 发布验收（2026-12-10）
+
+- 正式版本主程序、安装器与版本号常量统一为 `0.9.0`，重点新增软件内检查更新与保留设置的静默原地升级能力：
+  - 接入 GitHub Releases 正式版检测（自动过滤 draft 与 prerelease；匿名 API 触发 403/429 限流时自动回退至网页 `/releases/latest` 重定向并按需读取 `RELEASE-NOTES.txt` 与 `SHA256SUMS.txt`）；
+  - 窗口首次可见后延迟 8 秒静默检测（24 小时节流，可在更新窗口开关），状态栏毛玻璃胶囊与 `⋯` 菜单蓝点无打扰提示；
+  - 新增液态玻璃风格更新窗口，下载全程强制 TLS 1.2+、受信任 GitHub HTTPS 域名白名单逐跳重定向校验、流式 SHA-256 核验、PE 头校验与重解析点防护；
+  - 安装器 `LeafTab.Setup` 新增 `--wait-pid` / `/WAITPID=` 优雅等待参数，已注册安装目录升级自动保留默认资源管理器接管、右键菜单、书签与偏好设置并静默原地替换重启。
+- 已归档构建产物及校验值（`artifacts/releases/v0.9.0/`）：
+  - `LeafTab-v0.9.0-Setup-x64.exe`：`560,640` 字节（`547.5 KiB`），SHA-256 `9db73309502da164b87de11d3ed44e4bede7f97cd821aa1c5f529e5c900c0bac`
+- 范围边界：沿用隔离测试桌面边界，跨桌面 `--shell-selection-native` 需在真实交互桌面（`WinSta0\Default`）实机验证；未覆盖 Windows 10 或多屏混合 DPI 实机复测；安装包未签名。
+
+---
+
 # LeafTab 0.8.0 发布验收（2026-12-09）
 
 - 正式版本主程序、安装器、清单、诊断标题、版本号兜底与回归断言统一为 `0.8.0`。干净 `Release | x64` 构建 `0` 警告、`0` 错误（自动编译原生 x64 `LeafTabExplorerBridge.dll` 并嵌入 `LeafTab.exe`，并打包生成 `LeafTab-v0.8.0-Setup-x64.exe`）。

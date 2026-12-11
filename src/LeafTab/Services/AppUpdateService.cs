@@ -42,7 +42,8 @@ namespace LeafTab.Services
             string? installerDownloadUrl,
             long installerSizeBytes,
             string? expectedSha256,
-            string? checksumDownloadUrl)
+            string? checksumDownloadUrl,
+            string? checksumSignatureDownloadUrl = null)
         {
             Version = version;
             TagName = tagName;
@@ -55,6 +56,7 @@ namespace LeafTab.Services
             InstallerSizeBytes = installerSizeBytes;
             ExpectedSha256 = expectedSha256;
             ChecksumDownloadUrl = checksumDownloadUrl;
+            ChecksumSignatureDownloadUrl = checksumSignatureDownloadUrl;
         }
 
         public string Version { get; }
@@ -68,6 +70,7 @@ namespace LeafTab.Services
         public long InstallerSizeBytes { get; }
         public string? ExpectedSha256 { get; }
         public string? ChecksumDownloadUrl { get; }
+        public string? ChecksumSignatureDownloadUrl { get; }
 
         public bool HasInstaller => !string.IsNullOrWhiteSpace(InstallerDownloadUrl) && !string.IsNullOrWhiteSpace(InstallerName);
         public bool HasChecksumSource => !string.IsNullOrWhiteSpace(ExpectedSha256) || !string.IsNullOrWhiteSpace(ChecksumDownloadUrl);
@@ -267,6 +270,7 @@ namespace LeafTab.Services
         private const int MaximumRedirects = 5;
         private const long MaximumMetadataBytes = 2L * 1024 * 1024;
         private const long MaximumChecksumBytes = 8L * 1024;
+        private const long MaximumSignatureBytes = 4L * 1024;
         private const long MaximumInstallerBytes = 256L * 1024 * 1024;
 
         private static readonly HashSet<string> AllowedDownloadHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -293,6 +297,7 @@ namespace LeafTab.Services
         private readonly Func<ProcessStartInfo, bool>? _processStarterOverride;
         private readonly string _currentBaseDirectory;
         private readonly Version _parsedCurrentVersion;
+        private readonly byte[]? _releaseSigningPublicKeyBlob;
 
         public GitHubAppUpdateService(
             IUpdatePreferencesStore? preferencesStore = null,
@@ -303,7 +308,8 @@ namespace LeafTab.Services
             string? currentBaseDirectory = null,
             Func<bool>? defaultExplorerStateProvider = null,
             Func<bool>? contextMenuStateProvider = null,
-            Func<ProcessStartInfo, bool>? processStarterOverride = null)
+            Func<ProcessStartInfo, bool>? processStarterOverride = null,
+            byte[]? releaseSigningPublicKeyBlob = null)
         {
             _preferencesStore = preferencesStore ?? new AppConfigUpdatePreferencesStore();
             CurrentVersion = NormalizeDisplayVersion(currentVersion ?? ReadAssemblyVersion());
@@ -317,6 +323,9 @@ namespace LeafTab.Services
             _contextMenuStateProvider = contextMenuStateProvider ?? ShellIntegrationService.IsContextMenuEnabled;
             _processStarterOverride = processStarterOverride;
             _currentBaseDirectory = NormalizeDirectoryPath(currentBaseDirectory ?? AppDomain.CurrentDomain.BaseDirectory);
+            _releaseSigningPublicKeyBlob = releaseSigningPublicKeyBlob != null && releaseSigningPublicKeyBlob.Length > 0
+                ? (byte[])releaseSigningPublicKeyBlob.Clone()
+                : null;
 
             if (messageHandler != null)
             {
@@ -773,6 +782,7 @@ namespace LeafTab.Services
             long installerSize = 0;
             string? digestSha256 = null;
             string? checksumUrl = null;
+            string? checksumSignatureUrl = null;
 
             if (dto.Assets != null && dto.Assets.Length > 0)
             {
@@ -819,6 +829,14 @@ namespace LeafTab.Services
                         validAssets.FirstOrDefault(a => string.Equals(a.Name, chosen.Name + ".sha256", StringComparison.OrdinalIgnoreCase)) ??
                         validAssets.FirstOrDefault(a => string.Equals(a.Name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase));
                     checksumUrl = companion?.DownloadUrl;
+
+                    if (companion != null)
+                    {
+                        ReleaseAssetCandidate? signatureAsset =
+                            validAssets.FirstOrDefault(a => string.Equals(a.Name, companion.Name + ".sig", StringComparison.OrdinalIgnoreCase)) ??
+                            validAssets.FirstOrDefault(a => string.Equals(a.Name, "SHA256SUMS.txt.sig", StringComparison.OrdinalIgnoreCase));
+                        checksumSignatureUrl = signatureAsset?.DownloadUrl;
+                    }
                 }
             }
 
@@ -833,7 +851,8 @@ namespace LeafTab.Services
                 installerUrl,
                 installerSize,
                 digestSha256,
-                checksumUrl);
+                checksumUrl,
+                checksumSignatureUrl);
         }
 
         internal static bool TryParseSemanticVersion(string? raw, out Version version)
@@ -1005,7 +1024,8 @@ namespace LeafTab.Services
                     downloadBase + Uri.EscapeDataString(defaultInstallerName),
                     0,
                     null,
-                    downloadBase + "SHA256SUMS.txt");
+                    downloadBase + "SHA256SUMS.txt",
+                    downloadBase + "SHA256SUMS.txt.sig");
 
                 TryRecordCheckTimestamp();
                 return remoteVersion > _parsedCurrentVersion
@@ -1022,10 +1042,64 @@ namespace LeafTab.Services
             }
         }
 
+        public static bool VerifyDetachedEcdsaSignature(byte[] payload, byte[] signature, byte[] publicKeyBlob)
+        {
+            if (payload == null || signature == null || signature.Length == 0 || publicKeyBlob == null || publicKeyBlob.Length == 0)
+                return false;
+
+            try
+            {
+                using CngKey key = ImportEcdsaPublicKey(publicKeyBlob);
+                if (!Equals(key.AlgorithmGroup, CngAlgorithmGroup.ECDsa))
+                    return false;
+
+                using var ecdsa = new ECDsaCng(key);
+                ecdsa.HashAlgorithm = CngAlgorithm.Sha256;
+                return ecdsa.VerifyData(payload, signature);
+            }
+            catch (Exception ex) when (ex is CryptographicException || ex is ArgumentException || ex is PlatformNotSupportedException)
+            {
+                return false;
+            }
+        }
+
+        private static CngKey ImportEcdsaPublicKey(byte[] publicKeyBlob)
+        {
+            try
+            {
+                return CngKey.Import(publicKeyBlob, CngKeyBlobFormat.EccPublicBlob);
+            }
+            catch (CryptographicException)
+            {
+                return CngKey.Import(publicKeyBlob, CngKeyBlobFormat.GenericPublicBlob);
+            }
+        }
+
+        private static bool VerifyDetachedEcdsaSignatureWithBase64Fallback(byte[] payload, byte[] rawSignatureBytes, byte[] publicKeyBlob)
+        {
+            if (VerifyDetachedEcdsaSignature(payload, rawSignatureBytes, publicKeyBlob))
+                return true;
+
+            try
+            {
+                string trimmed = Encoding.ASCII.GetString(rawSignatureBytes).Trim();
+                if (trimmed.Length == 0)
+                    return false;
+
+                byte[] decoded = Convert.FromBase64String(trimmed);
+                return decoded.Length > 0 && VerifyDetachedEcdsaSignature(payload, decoded, publicKeyBlob);
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+        }
+
         private async Task<string?> ResolveExpectedSha256Async(AppReleaseInfo release, CancellationToken cancellationToken)
         {
             string? digestHash = IsSha256Hex(release.ExpectedSha256) ? release.ExpectedSha256!.ToUpperInvariant() : null;
             string? companionHash = null;
+            byte[]? companionBytes = null;
 
             if (!string.IsNullOrWhiteSpace(release.ChecksumDownloadUrl) &&
                 TryValidateTrustedDownloadUri(release.ChecksumDownloadUrl, out Uri checksumUri))
@@ -1037,15 +1111,39 @@ namespace LeafTab.Services
                     cancellationToken).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode)
                 {
-                    string text = await ReadBoundedTextAsync(response.Content, MaximumChecksumBytes, cancellationToken).ConfigureAwait(false);
+                    companionBytes = await ReadBoundedBytesAsync(response.Content, MaximumChecksumBytes, cancellationToken).ConfigureAwait(false);
+                    string text = Encoding.UTF8.GetString(companionBytes);
                     companionHash = ParseSha256ChecksumText(text, release.InstallerName!);
                 }
+            }
+
+            if (_releaseSigningPublicKeyBlob != null)
+            {
+                if (companionBytes == null ||
+                    string.IsNullOrWhiteSpace(companionHash) ||
+                    string.IsNullOrWhiteSpace(release.ChecksumSignatureDownloadUrl) ||
+                    !TryValidateTrustedDownloadUri(release.ChecksumSignatureDownloadUrl, out Uri sigUri))
+                {
+                    throw new UpdateVerificationException(UpdateStrings.ErrorHashMismatch);
+                }
+
+                using HttpResponseMessage sigResponse = await SendGetFollowingTrustedRedirectsAsync(
+                    sigUri,
+                    accept: "application/octet-stream, text/plain",
+                    includeGitHubApiVersion: false,
+                    cancellationToken).ConfigureAwait(false);
+                if (!sigResponse.IsSuccessStatusCode)
+                    throw new UpdateVerificationException(UpdateStrings.ErrorHashMismatch);
+
+                byte[] sigBytes = await ReadBoundedBytesAsync(sigResponse.Content, MaximumSignatureBytes, cancellationToken).ConfigureAwait(false);
+                if (!VerifyDetachedEcdsaSignatureWithBase64Fallback(companionBytes, sigBytes, _releaseSigningPublicKeyBlob))
+                    throw new UpdateVerificationException(UpdateStrings.ErrorHashMismatch);
             }
 
             if (digestHash != null && companionHash != null && !HashesEqual(digestHash, companionHash))
                 throw new UpdateVerificationException(UpdateStrings.ErrorHashMismatch);
 
-            return digestHash ?? companionHash;
+            return _releaseSigningPublicKeyBlob != null ? companionHash : (digestHash ?? companionHash);
         }
 
         private async Task<HttpResponseMessage> SendGetFollowingTrustedRedirectsAsync(
@@ -1101,6 +1199,12 @@ namespace LeafTab.Services
 
         private static async Task<string> ReadBoundedTextAsync(HttpContent content, long maxBytes, CancellationToken cancellationToken)
         {
+            byte[] bytes = await ReadBoundedBytesAsync(content, maxBytes, cancellationToken).ConfigureAwait(false);
+            return Encoding.UTF8.GetString(bytes);
+        }
+
+        private static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, long maxBytes, CancellationToken cancellationToken)
+        {
             if (content.Headers.ContentLength.HasValue && content.Headers.ContentLength.Value > maxBytes)
                 throw new UpdateVerificationException(UpdateStrings.ErrorInvalidMetadata);
 
@@ -1117,7 +1221,7 @@ namespace LeafTab.Services
                 memory.Write(buffer, 0, read);
             }
 
-            return Encoding.UTF8.GetString(memory.ToArray());
+            return memory.ToArray();
         }
 
         private static async Task<string> ComputeFileSha256Async(string path, CancellationToken cancellationToken)

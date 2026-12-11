@@ -26,6 +26,8 @@
 
     <Window.Resources>
         <controls:TabCloseVisibilityConverter x:Key="TabCloseVisibility" />
+        <CubicEase x:Key="EaseCubicOut" EasingMode="EaseOut" />
+        <BackEase x:Key="EaseBackOutSoft" EasingMode="EaseOut" Amplitude="0.22" />
         <!-- ==================== LIQUID GLASS CONTEXT MENU & MENU ITEM STYLES ==================== -->
         <Style x:Key="LiquidGlassMenuSeparatorStyle" TargetType="Separator">
             <Setter Property="Height" Value="1" />
@@ -49,6 +51,16 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="MenuItem">
                         <Grid SnapsToDevicePixels="True">
+                            <Border x:Name="HoverBg"
+                                    Background="#1A007AFF"
+                                    CornerRadius="6.5"
+                                    Opacity="0"
+                                    IsHitTestVisible="False" />
+                            <Border x:Name="SubmenuOpenBg"
+                                    Background="#1A007AFF"
+                                    CornerRadius="6.5"
+                                    Opacity="0"
+                                    IsHitTestVisible="False" />
                             <Border x:Name="ItemBd"
                                     Background="Transparent"
                                     CornerRadius="6.5"
@@ -138,17 +150,74 @@
                                 <Setter TargetName="IconHost" Property="Visibility" Value="Collapsed" />
                             </Trigger>
                             <Trigger Property="IsSubmenuOpen" Value="True">
-                                <Setter TargetName="ItemBd" Property="Background" Value="#1A007AFF" />
+                                <Setter TargetName="HoverBg" Property="Visibility" Value="Collapsed" />
                                 <Setter Property="Foreground" Value="#0F172A" />
                                 <Setter TargetName="SubmenuArrow" Property="Stroke" Value="#0F172A" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="SubmenuOpenBg"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="1"
+                                                             Duration="0:0:0.11">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="SubmenuOpenBg"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="0"
+                                                             Duration="0:0:0.11">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="ItemBd" Property="Background" Value="#1A007AFF" />
                                 <Setter Property="Foreground" Value="#0F172A" />
                                 <Setter TargetName="SubmenuArrow" Property="Stroke" Value="#0F172A" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverBg"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="1"
+                                                             Duration="0:0:0.11">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverBg"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="0"
+                                                             Duration="0:0:0.11">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.40" />
+                                <Setter TargetName="HoverBg" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="SubmenuOpenBg" Property="Visibility" Value="Collapsed" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -163,12 +232,20 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ContextMenu">
-                        <Border Margin="8,4,10,12"
+                        <Border x:Name="MenuSurfaceBorder"
+                                Margin="8,4,10,12"
                                 Background="#F8FCFDFF"
                                 BorderBrush="#1C0F172A"
                                 BorderThickness="1"
                                 CornerRadius="10.5"
-                                Padding="3,5">
+                                Padding="3,5"
+                                RenderTransformOrigin="0.5,0">
+                            <Border.RenderTransform>
+                                <TransformGroup>
+                                    <ScaleTransform ScaleX="1" ScaleY="1" />
+                                    <TranslateTransform X="0" Y="0" />
+                                </TransformGroup>
+                            </Border.RenderTransform>
                             <Border.Effect>
                                 <DropShadowEffect Color="#0F172A" BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.13" />
                             </Border.Effect>
@@ -194,24 +271,130 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="8">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
+                        <Grid x:Name="RootGrid" RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <ScaleTransform ScaleX="1" ScaleY="1" />
+                            </Grid.RenderTransform>
+                            <Border x:Name="Bd"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="8" />
+                            <Border x:Name="HoverOverlay"
+                                    Background="#E6FFFFFF"
+                                    BorderBrush="#140F172A"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Opacity="0"
+                                    IsHitTestVisible="False" />
+                            <Border x:Name="PressOverlay"
+                                    Background="#CCE4EEFA"
+                                    BorderBrush="#1C0F172A"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Opacity="0"
+                                    IsHitTestVisible="False" />
+                            <Border BorderThickness="{TemplateBinding BorderThickness}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#E6FFFFFF" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#140F172A" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="1"
+                                                             Duration="0:0:0.15">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="0"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#CCE4EEFA" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#1C0F172A" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PressOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="1"
+                                                             Duration="0:0:0.09">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                                             To="0.94"
+                                                             Duration="0:0:0.09">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                                                             To="0.94"
+                                                             Duration="0:0:0.09">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PressOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="0"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                                             To="1"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                                                             To="1"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.32" />
+                                <Setter TargetName="HoverOverlay" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="PressOverlay" Property="Visibility" Value="Collapsed" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -232,25 +415,131 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                Padding="{TemplateBinding Padding}"
-                                CornerRadius="8">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
+                        <Grid x:Name="RootGrid" RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <ScaleTransform ScaleX="1" ScaleY="1" />
+                            </Grid.RenderTransform>
+                            <Border x:Name="Bd"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="8" />
+                            <Border x:Name="HoverOverlay"
+                                    Background="#E8FFFFFF"
+                                    BorderBrush="#160F172A"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Opacity="0"
+                                    IsHitTestVisible="False" />
+                            <Border x:Name="PressOverlay"
+                                    Background="#D4E5EFFC"
+                                    BorderBrush="#200F172A"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Opacity="0"
+                                    IsHitTestVisible="False" />
+                            <Border BorderThickness="{TemplateBinding BorderThickness}"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#E8FFFFFF" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#160F172A" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="1"
+                                                             Duration="0:0:0.15">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="0"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#D4E5EFFC" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#200F172A" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PressOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="1"
+                                                             Duration="0:0:0.09">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                                             To="0.94"
+                                                             Duration="0:0:0.09">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                                                             To="0.94"
+                                                             Duration="0:0:0.09">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PressOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="0"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                                             To="1"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                                                             To="1"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.33" />
+                                <Setter TargetName="HoverOverlay" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="PressOverlay" Property="Visibility" Value="Collapsed" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -274,19 +563,219 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd"
-                                Background="{TemplateBinding Background}"
-                                Padding="{TemplateBinding Padding}"
-                                CornerRadius="5.5">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
+                        <Grid x:Name="RootGrid" RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <ScaleTransform ScaleX="1" ScaleY="1" />
+                            </Grid.RenderTransform>
+                            <Border x:Name="Bd"
+                                    Background="{TemplateBinding Background}"
+                                    CornerRadius="5.5" />
+                            <Border x:Name="HoverOverlay"
+                                    Background="#14007AFF"
+                                    CornerRadius="5.5"
+                                    Opacity="0"
+                                    IsHitTestVisible="False" />
+                            <Border x:Name="PressOverlay"
+                                    Background="#24007AFF"
+                                    CornerRadius="5.5"
+                                    Opacity="0"
+                                    IsHitTestVisible="False" />
+                            <Border Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#14007AFF" />
                                 <Setter Property="Foreground" Value="#0F172A" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="1"
+                                                             Duration="0:0:0.15">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="0"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#24007AFF" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PressOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="1"
+                                                             Duration="0:0:0.09">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                                             To="0.94"
+                                                             Duration="0:0:0.09">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                                                             To="0.94"
+                                                             Duration="0:0:0.09">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PressOverlay"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="0"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <CubicEase EasingMode="EaseOut" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                                             To="1"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                                                             To="1"
+                                                             Duration="0:0:0.18">
+                                                <DoubleAnimation.EasingFunction>
+                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
+                                                </DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.35" />
+                                <Setter TargetName="HoverOverlay" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="PressOverlay" Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="TabCloseButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="Margin" Value="4,0,0,0" />
+            <Setter Property="Opacity" Value="0.62" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid x:Name="CloseRoot" RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <ScaleTransform ScaleX="1" ScaleY="1" />
+                            </Grid.RenderTransform>
+                            <Border x:Name="CloseHoverBg"
+                                    Background="#160F172A"
+                                    CornerRadius="5"
+                                    Opacity="0"
+                                    IsHitTestVisible="False" />
+                            <Border x:Name="CloseBd" Background="Transparent" CornerRadius="5">
+                                <Path x:Name="CloseGlyph"
+                                      Width="7.5" Height="7.5" Stretch="Uniform"
+                                      Stroke="#475569" StrokeThickness="1.3"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Data="M0.5,0.5 L7.5,7.5 M7.5,0.5 L0.5,7.5" />
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="CloseGlyph" Property="Stroke" Value="#0F172A" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="CloseHoverBg"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="1"
+                                                             Duration="0:0:0.13"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="CloseHoverBg"
+                                                             Storyboard.TargetProperty="Opacity"
+                                                             To="0"
+                                                             Duration="0:0:0.15"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="CloseRoot"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                                             To="0.90"
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
+                                            <DoubleAnimation Storyboard.TargetName="CloseRoot"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                                                             To="0.90"
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="CloseRoot"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                                             To="1"
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseBackOutSoft}" />
+                                            <DoubleAnimation Storyboard.TargetName="CloseRoot"
+                                                             Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                                                             To="1"
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseBackOutSoft}" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -461,27 +950,51 @@
                                                    HorizontalAlignment="Right"
                                                    VerticalAlignment="Center" />
 
-                                        <!-- Outward Left Concave Fillet Curve (melts active tab into Row 1 sheet) -->
-                                        <Path x:Name="LeftConcaveEar"
-                                              Width="9" Height="9"
-                                              Margin="-9,0,0,0"
-                                              HorizontalAlignment="Left"
-                                              VerticalAlignment="Bottom"
-                                              Fill="#E8FAFCFF"
-                                              Visibility="Collapsed"
-                                              IsHitTestVisible="False"
-                                              Data="M0,9 A9,9 0 0 0 9,0 L9,9 Z" />
+                                        <!-- Inactive Tab Soft Frosted Hover Pill (150ms fluid fade) -->
+                                        <Border x:Name="TabHoverSurface"
+                                                Height="29"
+                                                Margin="1,0,1,3"
+                                                VerticalAlignment="Bottom"
+                                                CornerRadius="8.5"
+                                                BorderThickness="1"
+                                                Background="#8AFFFFFF"
+                                                BorderBrush="#B0FFFFFF"
+                                                Opacity="0"
+                                                IsHitTestVisible="False" />
 
-                                        <!-- Outward Right Concave Fillet Curve (melts active tab into Row 1 sheet) -->
-                                        <Path x:Name="RightConcaveEar"
-                                              Width="9" Height="9"
-                                              Margin="0,0,-9,0"
-                                              HorizontalAlignment="Right"
-                                              VerticalAlignment="Bottom"
-                                              Fill="#E8FAFCFF"
-                                              Visibility="Collapsed"
-                                              IsHitTestVisible="False"
-                                              Data="M9,9 A9,9 0 0 1 0,0 L0,9 Z" />
+                                        <!-- Active Connected Arc Sheet + Concave Ears (170ms fluid opacity cross-fade) -->
+                                        <Grid x:Name="ActiveTabSurfaceHost"
+                                              Opacity="0"
+                                              IsHitTestVisible="False">
+                                            <!-- Outward Left Concave Fillet Curve (melts active tab into Row 1 sheet) -->
+                                            <Path x:Name="LeftConcaveEar"
+                                                  Width="9" Height="9"
+                                                  Margin="-9,0,0,0"
+                                                  HorizontalAlignment="Left"
+                                                  VerticalAlignment="Bottom"
+                                                  Fill="#E8FAFCFF"
+                                                  IsHitTestVisible="False"
+                                                  Data="M0,9 A9,9 0 0 0 9,0 L9,9 Z" />
+
+                                            <!-- Outward Right Concave Fillet Curve (melts active tab into Row 1 sheet) -->
+                                            <Path x:Name="RightConcaveEar"
+                                                  Width="9" Height="9"
+                                                  Margin="0,0,-9,0"
+                                                  HorizontalAlignment="Right"
+                                                  VerticalAlignment="Bottom"
+                                                  Fill="#E8FAFCFF"
+                                                  IsHitTestVisible="False"
+                                                  Data="M9,9 A9,9 0 0 1 0,0 L0,9 Z" />
+
+                                            <Border x:Name="ActiveTabSurface"
+                                                    Height="33"
+                                                    Margin="0"
+                                                    VerticalAlignment="Bottom"
+                                                    CornerRadius="10.5,10.5,0,0"
+                                                    BorderThickness="1,1,1,0"
+                                                    Background="#E8FAFCFF"
+                                                    BorderBrush="#E6FFFFFF" />
+                                        </Grid>
 
                                         <Border x:Name="TabPill"
                                                 Height="29"
@@ -530,15 +1043,10 @@
 
                                                 <Button x:Name="CloseTabBtn"
                                                         Grid.Column="2"
-                                                        Width="20"
-                                                        Height="20"
-                                                        Margin="4,0,0,0"
-                                                        Opacity="0.62"
-                                                        VerticalAlignment="Center"
+                                                        Style="{StaticResource TabCloseButtonStyle}"
                                                         Tag="{Binding}"
                                                         ToolTip="关闭标签页 (Ctrl+W)"
                                                         AutomationProperties.Name="关闭标签页"
-                                                        Focusable="False"
                                                         Click="CloseTabButton_Click">
                                                     <Button.Visibility>
                                                         <MultiBinding Converter="{StaticResource TabCloseVisibility}">
@@ -546,57 +1054,78 @@
                                                             <Binding Path="ActualWidth" RelativeSource="{RelativeSource AncestorType=ContentPresenter}" />
                                                         </MultiBinding>
                                                     </Button.Visibility>
-                                                    <Button.Template>
-                                                        <ControlTemplate TargetType="Button">
-                                                            <Border x:Name="CloseBd" Background="Transparent" CornerRadius="5">
-                                                                <Path x:Name="CloseGlyph"
-                                                                      Width="7.5" Height="7.5" Stretch="Uniform"
-                                                                      Stroke="#475569" StrokeThickness="1.3"
-                                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                                      Data="M0.5,0.5 L7.5,7.5 M7.5,0.5 L0.5,7.5" />
-                                                            </Border>
-                                                            <ControlTemplate.Triggers>
-                                                                <Trigger Property="IsMouseOver" Value="True">
-                                                                    <Setter TargetName="CloseBd" Property="Background" Value="#160F172A" />
-                                                                    <Setter TargetName="CloseGlyph" Property="Stroke" Value="#0F172A" />
-                                                                </Trigger>
-                                                            </ControlTemplate.Triggers>
-                                                        </ControlTemplate>
-                                                    </Button.Template>
                                                 </Button>
                                             </Grid>
                                         </Border>
                                     </Grid>
 
                                     <DataTemplate.Triggers>
-                                        <!-- Active Connected Arc Tab seamlessly fused into Row 1 (#E8FAFCFF) -->
+                                        <!-- Active Connected Arc Tab seamlessly fused into Row 1 (#E8FAFCFF) with 170ms liquid fade -->
                                         <DataTrigger Binding="{Binding IsSelected}" Value="True">
                                             <Setter TargetName="TabPill" Property="Height" Value="33" />
                                             <Setter TargetName="TabPill" Property="Margin" Value="0" />
                                             <Setter TargetName="TabPill" Property="CornerRadius" Value="10.5,10.5,0,0" />
                                             <Setter TargetName="TabPill" Property="BorderThickness" Value="1,1,1,0" />
-                                            <Setter TargetName="TabPill" Property="Background" Value="#E8FAFCFF" />
-                                            <Setter TargetName="TabPill" Property="BorderBrush" Value="#E6FFFFFF" />
-                                            <Setter TargetName="LeftConcaveEar" Property="Visibility" Value="Visible" />
-                                            <Setter TargetName="RightConcaveEar" Property="Visibility" Value="Visible" />
+                                            <Setter TargetName="TabHoverSurface" Property="Visibility" Value="Collapsed" />
                                             <Setter TargetName="TabTitleText" Property="Foreground" Value="#0F172A" />
                                             <Setter TargetName="TabTitleText" Property="FontWeight" Value="SemiBold" />
                                             <Setter TargetName="CloseTabBtn" Property="Opacity" Value="0.88" />
                                             <Setter TargetName="InactiveSeparator" Property="Visibility" Value="Collapsed" />
+                                            <DataTrigger.EnterActions>
+                                                <BeginStoryboard>
+                                                    <Storyboard>
+                                                        <DoubleAnimation Storyboard.TargetName="ActiveTabSurfaceHost"
+                                                                         Storyboard.TargetProperty="Opacity"
+                                                                         To="1"
+                                                                         Duration="0:0:0.17"
+                                                                         EasingFunction="{StaticResource EaseCubicOut}" />
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </DataTrigger.EnterActions>
+                                            <DataTrigger.ExitActions>
+                                                <BeginStoryboard>
+                                                    <Storyboard>
+                                                        <DoubleAnimation Storyboard.TargetName="ActiveTabSurfaceHost"
+                                                                         Storyboard.TargetProperty="Opacity"
+                                                                         To="0"
+                                                                         Duration="0:0:0.17"
+                                                                         EasingFunction="{StaticResource EaseCubicOut}" />
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </DataTrigger.ExitActions>
                                         </DataTrigger>
 
-                                        <!-- Inactive Tab Soft Glass Pill Hover -->
+                                        <!-- Inactive Tab Soft Glass Pill Hover (150ms smooth fade) -->
                                         <MultiDataTrigger>
                                             <MultiDataTrigger.Conditions>
                                                 <Condition Binding="{Binding IsSelected}" Value="False" />
                                                 <Condition Binding="{Binding RelativeSource={RelativeSource Self}, Path=IsMouseOver}" Value="True" />
                                             </MultiDataTrigger.Conditions>
-                                            <Setter TargetName="TabPill" Property="Background" Value="#8AFFFFFF" />
-                                            <Setter TargetName="TabPill" Property="BorderBrush" Value="#B0FFFFFF" />
                                             <Setter TargetName="TabTitleText" Property="Foreground" Value="#0F172A" />
                                             <Setter TargetName="CloseTabBtn" Property="Opacity" Value="0.85" />
                                             <Setter TargetName="InactiveSeparator" Property="Visibility" Value="Hidden" />
+                                            <MultiDataTrigger.EnterActions>
+                                                <BeginStoryboard>
+                                                    <Storyboard>
+                                                        <DoubleAnimation Storyboard.TargetName="TabHoverSurface"
+                                                                         Storyboard.TargetProperty="Opacity"
+                                                                         To="1"
+                                                                         Duration="0:0:0.15"
+                                                                         EasingFunction="{StaticResource EaseCubicOut}" />
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </MultiDataTrigger.EnterActions>
+                                            <MultiDataTrigger.ExitActions>
+                                                <BeginStoryboard>
+                                                    <Storyboard>
+                                                        <DoubleAnimation Storyboard.TargetName="TabHoverSurface"
+                                                                         Storyboard.TargetProperty="Opacity"
+                                                                         To="0"
+                                                                         Duration="0:0:0.15"
+                                                                         EasingFunction="{StaticResource EaseCubicOut}" />
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </MultiDataTrigger.ExitActions>
                                         </MultiDataTrigger>
 
                                         <!-- Cross-Tab File Drag Hover Highlight -->
@@ -608,8 +1137,8 @@
 
                                         <!-- Intra-Strip Drag Lift Elevation -->
                                         <DataTrigger Binding="{Binding Path=(controls:AdaptiveTabStripPanel.IsDraggingTab), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="True">
-                                            <Setter TargetName="TabPill" Property="BorderBrush" Value="#FFFFFFFF" />
-                                            <Setter TargetName="TabPill" Property="Effect">
+                                            <Setter TargetName="ActiveTabSurface" Property="BorderBrush" Value="#FFFFFFFF" />
+                                            <Setter TargetName="ActiveTabSurface" Property="Effect">
                                                 <Setter.Value>
                                                     <DropShadowEffect Color="#0F172A" BlurRadius="10" ShadowDepth="1" Direction="270" Opacity="0.12" />
                                                 </Setter.Value>
@@ -1048,6 +1577,7 @@
                                      AutomationProperties.Name="搜索当前目录"
                                      GotKeyboardFocus="SearchTextBox_GotKeyboardFocus"
                                      LostKeyboardFocus="SearchTextBox_LostKeyboardFocus"
+                                     PreviewKeyDown="SearchTextBox_PreviewKeyDown"
                                      TextChanged="SearchTextBox_TextChanged"
                                      KeyDown="SearchTextBox_KeyDown" />
 
@@ -1079,183 +1609,347 @@
                 </Grid>
             </Border>
 
-            <!-- ==================== ROW 2: FRAMELESS FLOATING COMMAND BAR (SF DUAL-TONE) ==================== -->
+            <!-- ==================== ROW 2: FRAMELESS FLOATING COMMAND BAR (SF DUAL-TONE) / ZERO-SHIFT SEARCH MORPH ==================== -->
             <Border x:Name="CommandBarSurface"
                     Grid.Row="2"
+                    Panel.ZIndex="5"
                     Background="#ECF5F9FF"
                     BorderBrush="#160F172A"
                     BorderThickness="0,0,0,1"
                     Padding="10,0,12,2">
                 <Grid VerticalAlignment="Center">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
+                    <Grid x:Name="CommandBarNormalGrid" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
 
-                    <!-- Left & Middle Frameless Floating Command Strip -->
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <!-- [⊕ 新建 ▾] -->
-                        <Button x:Name="NewItemDropdownButton"
-                                Style="{StaticResource GlassGhostCommandButtonStyle}"
-                                ToolTip="在当前目录新建项目"
-                                Click="NewItemDropdownButton_Click">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Image Width="16.5" Height="16.5" Margin="0,0,6,0" Source="{StaticResource IconCmdNew}" />
-                                <TextBlock Text="新建" VerticalAlignment="Center" />
-                                <Path Width="6.8" Height="4" Stretch="Uniform"
-                                      Margin="6,1,0,0" VerticalAlignment="Center"
-                                      Stroke="#64748B" StrokeThickness="1.25"
-                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                                      Data="M0.5,0.5 L3.5,3.5 L6.5,0.5" />
-                            </StackPanel>
-                        </Button>
+                        <!-- Left & Middle Frameless Floating Command Strip -->
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <!-- [⊕ 新建 ▾] -->
+                            <Button x:Name="NewItemDropdownButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    ToolTip="在当前目录新建项目"
+                                    Click="NewItemDropdownButton_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Image Width="16.5" Height="16.5" Margin="0,0,6,0" Source="{StaticResource IconCmdNew}" />
+                                    <TextBlock Text="新建" VerticalAlignment="Center" />
+                                    <Path Width="6.8" Height="4" Stretch="Uniform"
+                                          Margin="6,1,0,0" VerticalAlignment="Center"
+                                          Stroke="#64748B" StrokeThickness="1.25"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Data="M0.5,0.5 L3.5,3.5 L6.5,0.5" />
+                                </StackPanel>
+                            </Button>
 
-                        <Rectangle Width="1" Height="15" Fill="#1A0F172A" Margin="7,0" VerticalAlignment="Center" />
+                            <Rectangle Width="1" Height="15" Fill="#1A0F172A" Margin="7,0" VerticalAlignment="Center" />
 
-                        <!-- [✂ 剪切] -->
-                        <Button x:Name="CutButton"
-                                Style="{StaticResource GlassGhostIconCommandButtonStyle}"
-                                IsEnabled="False"
-                                ToolTip="剪切 (Ctrl+X)"
-                                AutomationProperties.Name="剪切"
-                                Click="CutButton_Click">
-                            <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdCut}" />
-                        </Button>
+                            <!-- [✂ 剪切] -->
+                            <Button x:Name="CutButton"
+                                    Style="{StaticResource GlassGhostIconCommandButtonStyle}"
+                                    IsEnabled="False"
+                                    ToolTip="剪切 (Ctrl+X)"
+                                    AutomationProperties.Name="剪切"
+                                    Click="CutButton_Click">
+                                <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdCut}" />
+                            </Button>
 
-                        <!-- [❐ 复制] -->
-                        <Button x:Name="CopyButton"
-                                Style="{StaticResource GlassGhostIconCommandButtonStyle}"
-                                IsEnabled="False"
-                                ToolTip="复制 (Ctrl+C)"
-                                AutomationProperties.Name="复制"
-                                Click="CopyButton_Click">
-                            <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdCopy}" />
-                        </Button>
+                            <!-- [❐ 复制] -->
+                            <Button x:Name="CopyButton"
+                                    Style="{StaticResource GlassGhostIconCommandButtonStyle}"
+                                    IsEnabled="False"
+                                    ToolTip="复制 (Ctrl+C)"
+                                    AutomationProperties.Name="复制"
+                                    Click="CopyButton_Click">
+                                <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdCopy}" />
+                            </Button>
 
-                        <!-- [📋 粘贴] -->
-                        <Button x:Name="PasteButton"
-                                Style="{StaticResource GlassGhostIconCommandButtonStyle}"
-                                IsEnabled="False"
-                                ToolTip="粘贴 (Ctrl+V)"
-                                AutomationProperties.Name="粘贴"
-                                Click="PasteButton_Click">
-                            <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdPaste}" />
-                        </Button>
+                            <!-- [📋 粘贴] -->
+                            <Button x:Name="PasteButton"
+                                    Style="{StaticResource GlassGhostIconCommandButtonStyle}"
+                                    IsEnabled="False"
+                                    ToolTip="粘贴 (Ctrl+V)"
+                                    AutomationProperties.Name="粘贴"
+                                    Click="PasteButton_Click">
+                                <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdPaste}" />
+                            </Button>
 
-                        <!-- [A| 重命名] -->
-                        <Button x:Name="RenameButton"
-                                Style="{StaticResource GlassGhostIconCommandButtonStyle}"
-                                IsEnabled="False"
-                                ToolTip="重命名 (F2)"
-                                AutomationProperties.Name="重命名"
-                                Click="RenameButton_Click">
-                            <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdRename}" />
-                        </Button>
+                            <!-- [A| 重命名] -->
+                            <Button x:Name="RenameButton"
+                                    Style="{StaticResource GlassGhostIconCommandButtonStyle}"
+                                    IsEnabled="False"
+                                    ToolTip="重命名 (F2)"
+                                    AutomationProperties.Name="重命名"
+                                    Click="RenameButton_Click">
+                                <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdRename}" />
+                            </Button>
 
-                        <!-- [↪ 复制路径] -->
-                        <Button x:Name="ShareCopyPathButton"
-                                Style="{StaticResource GlassGhostIconCommandButtonStyle}"
-                                IsEnabled="False"
-                                ToolTip="复制选中项路径 (Ctrl+Shift+C)"
-                                AutomationProperties.Name="复制选中项路径"
-                                Click="ShareCopyPathButton_Click">
-                            <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdCopyPath}" />
-                        </Button>
+                            <!-- [↪ 复制路径] -->
+                            <Button x:Name="ShareCopyPathButton"
+                                    Style="{StaticResource GlassGhostIconCommandButtonStyle}"
+                                    IsEnabled="False"
+                                    ToolTip="复制选中项路径 (Ctrl+Shift+C)"
+                                    AutomationProperties.Name="复制选中项路径"
+                                    Click="ShareCopyPathButton_Click">
+                                <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdCopyPath}" />
+                            </Button>
 
-                        <!-- [🗑 删除] -->
-                        <Button x:Name="DeleteButton"
-                                Style="{StaticResource GlassGhostIconCommandButtonStyle}"
-                                IsEnabled="False"
-                                ToolTip="删除 (Delete)"
-                                AutomationProperties.Name="删除"
-                                Click="DeleteButton_Click">
-                            <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdDelete}" />
-                        </Button>
+                            <!-- [🗑 删除] -->
+                            <Button x:Name="DeleteButton"
+                                    Style="{StaticResource GlassGhostIconCommandButtonStyle}"
+                                    IsEnabled="False"
+                                    ToolTip="删除 (Delete)"
+                                    AutomationProperties.Name="删除"
+                                    Click="DeleteButton_Click">
+                                <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdDelete}" />
+                            </Button>
 
-                        <Rectangle Width="1" Height="15" Fill="#1A0F172A" Margin="7,0" VerticalAlignment="Center" />
+                            <Rectangle Width="1" Height="15" Fill="#1A0F172A" Margin="7,0" VerticalAlignment="Center" />
 
-                        <!-- [⇅ 排序 ▾] -->
-                        <Button x:Name="SortDropdownButton"
-                                Style="{StaticResource GlassGhostCommandButtonStyle}"
-                                ToolTip="排序方式"
-                                Click="SortDropdownButton_Click">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Image Width="16.5" Height="16.5" Margin="0,0,5,0" Source="{StaticResource IconCmdSort}" />
-                                <TextBlock Text="排序" VerticalAlignment="Center" />
-                                <Path Width="6.8" Height="4" Stretch="Uniform"
-                                      Margin="5,1,0,0" VerticalAlignment="Center"
-                                      Stroke="#64748B" StrokeThickness="1.25"
-                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                                      Data="M0.5,0.5 L3.5,3.5 L6.5,0.5" />
-                            </StackPanel>
-                        </Button>
+                            <!-- [⇅ 排序 ▾] -->
+                            <Button x:Name="SortDropdownButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    ToolTip="排序方式"
+                                    Click="SortDropdownButton_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Image Width="16.5" Height="16.5" Margin="0,0,5,0" Source="{StaticResource IconCmdSort}" />
+                                    <TextBlock Text="排序" VerticalAlignment="Center" />
+                                    <Path Width="6.8" Height="4" Stretch="Uniform"
+                                          Margin="5,1,0,0" VerticalAlignment="Center"
+                                          Stroke="#64748B" StrokeThickness="1.25"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Data="M0.5,0.5 L3.5,3.5 L6.5,0.5" />
+                                </StackPanel>
+                            </Button>
 
-                        <!-- [☰ 查看 ▾] -->
-                        <Button x:Name="ViewDropdownButton"
-                                Style="{StaticResource GlassGhostCommandButtonStyle}"
-                                ToolTip="视图模式与显示设置"
-                                Click="ViewDropdownButton_Click">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Image Width="16.5" Height="16.5" Margin="0,0,5,0" Source="{StaticResource IconCmdView}" />
-                                <TextBlock Text="查看" VerticalAlignment="Center" />
-                                <Path Width="6.8" Height="4" Stretch="Uniform"
-                                      Margin="5,1,0,0" VerticalAlignment="Center"
-                                      Stroke="#64748B" StrokeThickness="1.25"
-                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                                      Data="M0.5,0.5 L3.5,3.5 L6.5,0.5" />
-                            </StackPanel>
-                        </Button>
+                            <!-- [☰ 查看 ▾] -->
+                            <Button x:Name="ViewDropdownButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    ToolTip="视图模式与显示设置"
+                                    Click="ViewDropdownButton_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Image Width="16.5" Height="16.5" Margin="0,0,5,0" Source="{StaticResource IconCmdView}" />
+                                    <TextBlock Text="查看" VerticalAlignment="Center" />
+                                    <Path Width="6.8" Height="4" Stretch="Uniform"
+                                          Margin="5,1,0,0" VerticalAlignment="Center"
+                                          Stroke="#64748B" StrokeThickness="1.25"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Data="M0.5,0.5 L3.5,3.5 L6.5,0.5" />
+                                </StackPanel>
+                            </Button>
 
-                        <!-- [⋯ 更多] -->
-                        <Button x:Name="MoreMenuButton"
-                                Style="{StaticResource GlassGhostIconCommandButtonStyle}"
-                                Margin="2,0,0,0"
-                                ToolTip="查看更多"
-                                AutomationProperties.Name="查看更多选项"
-                                Click="MoreMenuButton_Click">
-                            <Grid Width="20" Height="20">
-                                <Image Width="16.5" Height="16.5"
-                                       HorizontalAlignment="Center"
-                                       VerticalAlignment="Center"
-                                       Source="{StaticResource IconCmdMore}" />
-                                <Ellipse x:Name="MoreMenuUpdateDot"
-                                         Width="6.5" Height="6.5"
-                                         HorizontalAlignment="Right"
-                                         VerticalAlignment="Top"
-                                         Margin="0,1,0,0"
-                                         Fill="#007AFF"
-                                         Stroke="#FFFFFFFF"
-                                         StrokeThickness="1"
-                                         IsHitTestVisible="False"
-                                         Visibility="Collapsed" />
-                            </Grid>
-                        </Button>
+                            <!-- [⋯ 更多] -->
+                            <Button x:Name="MoreMenuButton"
+                                    Style="{StaticResource GlassGhostIconCommandButtonStyle}"
+                                    Margin="2,0,0,0"
+                                    ToolTip="查看更多"
+                                    AutomationProperties.Name="查看更多选项"
+                                    Click="MoreMenuButton_Click">
+                                <Grid Width="20" Height="20">
+                                    <Image Width="16.5" Height="16.5"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           Source="{StaticResource IconCmdMore}" />
+                                    <Ellipse x:Name="MoreMenuUpdateDot"
+                                             Width="6.5" Height="6.5"
+                                             HorizontalAlignment="Right"
+                                             VerticalAlignment="Top"
+                                             Margin="0,1,0,0"
+                                             Fill="#007AFF"
+                                             Stroke="#FFFFFFFF"
+                                             StrokeThickness="1"
+                                             IsHitTestVisible="False"
+                                             Visibility="Collapsed" />
+                                </Grid>
+                            </Button>
 
-                        <!-- Contextual in Search Results: [打开所在位置] -->
-                        <Button x:Name="OpenItemLocationButton"
-                                Style="{StaticResource GlassGhostCommandButtonStyle}"
-                                Margin="6,0,0,0"
-                                Foreground="#0062CC"
-                                Visibility="Collapsed"
-                                IsEnabled="False"
-                                ToolTip="在新标签页打开选中项目所在文件夹并自动定位 (Ctrl+Enter)"
-                                AutomationProperties.Name="打开文件所在位置"
-                                Click="OpenItemLocationButton_Click">
-                            <TextBlock Text="打开所在位置" VerticalAlignment="Center" />
-                        </Button>
-                    </StackPanel>
-
-                    <!-- Rightmost: [◫ 预览] -->
-                    <Button x:Name="PreviewPaneButton"
-                            Grid.Column="1"
-                            Style="{StaticResource GlassGhostCommandButtonStyle}"
-                            ToolTip="切换右侧预览窗格"
-                            Click="PreviewPaneButton_Click">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Image Width="16.5" Height="16.5" Margin="0,0,6,0" Source="{StaticResource IconCmdPreview}" />
-                            <TextBlock x:Name="PreviewPaneText" Text="预览" VerticalAlignment="Center" />
+                            <!-- Contextual in Search Results: [打开所在位置] -->
+                            <Button x:Name="OpenItemLocationButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    Margin="6,0,0,0"
+                                    Foreground="#0062CC"
+                                    Visibility="Collapsed"
+                                    IsEnabled="False"
+                                    ToolTip="在新标签页打开选中项目所在文件夹并自动定位 (Ctrl+Enter)"
+                                    AutomationProperties.Name="打开文件所在位置"
+                                    Click="OpenItemLocationButton_Click">
+                                <TextBlock Text="打开所在位置" VerticalAlignment="Center" />
+                            </Button>
                         </StackPanel>
-                    </Button>
+
+                        <!-- Rightmost: [◫ 预览] -->
+                        <Button x:Name="PreviewPaneButton"
+                                Grid.Column="1"
+                                Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                ToolTip="切换右侧预览窗格"
+                                Click="PreviewPaneButton_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Image Width="16.5" Height="16.5" Margin="0,0,6,0" Source="{StaticResource IconCmdPreview}" />
+                                <TextBlock x:Name="PreviewPaneText" Text="预览" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <!-- Fusion 1: Zero-Shift Search Filter Morph Bar (replaces Row 2 in-place during search) -->
+                    <Grid x:Name="SearchFilterBarGrid" VerticalAlignment="Center" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="SearchFilterAllButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    Tag="All"
+                                    Content="全部"
+                                    ToolTip="全部类型 (Alt+1 / Tab 切换)"
+                                    AutomationProperties.Name="筛选全部类型"
+                                    Click="SearchFilterTypeButton_Click" />
+                            <Button x:Name="SearchFilterImageButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    Tag="Image"
+                                    Content="图片"
+                                    ToolTip="仅显示图片 (Alt+2)"
+                                    AutomationProperties.Name="筛选图片"
+                                    Click="SearchFilterTypeButton_Click" />
+                            <Button x:Name="SearchFilterDocButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    Tag="Document"
+                                    Content="文档"
+                                    ToolTip="仅显示文档 (Alt+3)"
+                                    AutomationProperties.Name="筛选文档"
+                                    Click="SearchFilterTypeButton_Click" />
+                            <Button x:Name="SearchFilterCodeButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    Tag="Code"
+                                    Content="代码"
+                                    ToolTip="仅显示代码文件 (Alt+4)"
+                                    AutomationProperties.Name="筛选代码"
+                                    Click="SearchFilterTypeButton_Click" />
+                            <Button x:Name="SearchFilterFolderButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    Tag="Folder"
+                                    Content="文件夹"
+                                    ToolTip="仅显示文件夹 (Alt+5)"
+                                    AutomationProperties.Name="筛选文件夹"
+                                    Click="SearchFilterTypeButton_Click" />
+
+                            <Rectangle Width="1" Height="15" Fill="#1A0F172A" Margin="6,0" VerticalAlignment="Center" />
+
+                            <Button x:Name="SearchFilterDateButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    ToolTip="按修改时间筛选 (Alt+T)"
+                                    AutomationProperties.Name="按修改时间筛选"
+                                    Click="SearchFilterDateButton_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock x:Name="SearchFilterDateText" Text="时间" VerticalAlignment="Center" />
+                                    <Path Width="6.8" Height="4" Stretch="Uniform"
+                                          Margin="5,1,0,0" VerticalAlignment="Center"
+                                          Stroke="#64748B" StrokeThickness="1.25"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Data="M0.5,0.5 L3.5,3.5 L6.5,0.5" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="SearchFilterSizeButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    ToolTip="按文件大小筛选"
+                                    AutomationProperties.Name="按文件大小筛选"
+                                    Click="SearchFilterSizeButton_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock x:Name="SearchFilterSizeText" Text="大小" VerticalAlignment="Center" />
+                                    <Path Width="6.8" Height="4" Stretch="Uniform"
+                                          Margin="5,1,0,0" VerticalAlignment="Center"
+                                          Stroke="#64748B" StrokeThickness="1.25"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Data="M0.5,0.5 L3.5,3.5 L6.5,0.5" />
+                                </StackPanel>
+                            </Button>
+
+                            <StackPanel x:Name="SearchSelectionActionsPanel"
+                                        Orientation="Horizontal"
+                                        VerticalAlignment="Center"
+                                        Visibility="Collapsed">
+                                <Rectangle Width="1" Height="15" Fill="#1A0F172A" Margin="6,0" VerticalAlignment="Center" />
+                                <Button x:Name="SearchOpenLocationButton"
+                                        Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                        Foreground="#0062CC"
+                                        Content="打开所在位置"
+                                        ToolTip="在新标签页打开选中项目所在文件夹并自动定位 (Ctrl+Enter)"
+                                        AutomationProperties.Name="打开文件所在位置"
+                                        Click="OpenItemLocationButton_Click" />
+                                <Button x:Name="SearchCopyButton"
+                                        Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                        Content="复制"
+                                        ToolTip="复制 (Ctrl+C)"
+                                        AutomationProperties.Name="复制"
+                                        Click="CopyButton_Click" />
+                                <Button x:Name="SearchDeleteButton"
+                                        Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                        Content="删除"
+                                        ToolTip="删除 (Delete)"
+                                        AutomationProperties.Name="删除"
+                                        Click="DeleteButton_Click" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    ToolTip="排序方式"
+                                    Click="SortDropdownButton_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Image Width="16.5" Height="16.5" Margin="0,0,5,0" Source="{StaticResource IconCmdSort}" />
+                                    <TextBlock Text="排序" VerticalAlignment="Center" />
+                                    <Path Width="6.8" Height="4" Stretch="Uniform"
+                                          Margin="5,1,0,0" VerticalAlignment="Center"
+                                          Stroke="#64748B" StrokeThickness="1.25"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Data="M0.5,0.5 L3.5,3.5 L6.5,0.5" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    ToolTip="视图模式与显示设置"
+                                    Click="ViewDropdownButton_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Image Width="16.5" Height="16.5" Margin="0,0,5,0" Source="{StaticResource IconCmdView}" />
+                                    <TextBlock Text="查看" VerticalAlignment="Center" />
+                                    <Path Width="6.8" Height="4" Stretch="Uniform"
+                                          Margin="5,1,0,0" VerticalAlignment="Center"
+                                          Stroke="#64748B" StrokeThickness="1.25"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Data="M0.5,0.5 L3.5,3.5 L6.5,0.5" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    ToolTip="切换右侧预览窗格"
+                                    Click="PreviewPaneButton_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Image Width="16.5" Height="16.5" Margin="0,0,6,0" Source="{StaticResource IconCmdPreview}" />
+                                    <TextBlock Text="预览" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Style="{StaticResource GlassGhostIconCommandButtonStyle}"
+                                    Margin="2,0,0,0"
+                                    ToolTip="查看更多"
+                                    AutomationProperties.Name="查看更多选项"
+                                    Click="MoreMenuButton_Click">
+                                <Image Width="16.5" Height="16.5" Source="{StaticResource IconCmdMore}" />
+                            </Button>
+
+                            <Rectangle Width="1" Height="15" Fill="#1A0F172A" Margin="6,0" VerticalAlignment="Center" />
+
+                            <Button x:Name="SearchExitButton"
+                                    Style="{StaticResource GlassGhostCommandButtonStyle}"
+                                    Foreground="#475569"
+                                    Content="退出搜索"
+                                    ToolTip="清除筛选并退出搜索 (Esc)"
+                                    AutomationProperties.Name="退出搜索"
+                                    Click="SearchExitButton_Click" />
+                        </StackPanel>
+                    </Grid>
                 </Grid>
             </Border>
 
@@ -1491,6 +2185,7 @@
                             <TextBox x:Name="PreviewTextBox"
                                      IsReadOnly="True"
                                      IsReadOnlyCaretVisible="False"
+                                     IsUndoEnabled="False"
                                      BorderThickness="0"
                                      Background="#FFFFFF"
                                      Foreground="#1E293B"

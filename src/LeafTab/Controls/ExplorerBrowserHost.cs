@@ -401,6 +401,7 @@ namespace LeafTab.Controls
         private void DestroyPrimaryBrowserOnly()
         {
             CancelPendingWpfEditorFocus();
+            DetachSelectionEventsHook();
             DetachNavigationTreeFocusObserver();
             DetachBrowseViewLayoutSubclass();
             DetachDirectUiSubclass();
@@ -1048,6 +1049,31 @@ namespace LeafTab.Controls
             }
         }
 
+        public async Task<bool> SelectCreatedFileAndBeginRenameAsync(string createdName)
+        {
+            if (_isDestroyed || _browser == null || _isShowingSearchResults || string.IsNullOrWhiteSpace(createdName))
+                return false;
+
+            int navigationSerial = _externalNavigationSerial;
+            FocusNativeView();
+            RefreshView();
+            await Task.Delay(120).ConfigureAwait(true);
+            if (_isDestroyed || navigationSerial != _externalNavigationSerial || _isShowingSearchResults)
+                return false;
+
+            IntPtr focused = NativeMethods.GetFocus();
+            bool rename = CanReceiveKeyboardFocus &&
+                (focused == _hostHwnd || focused == _subclassedDirectUiHwnd);
+            if (!rename)
+                return false;
+
+            FocusNativeView();
+            bool selected = TrySelectChildByName(createdName, beginRename: false);
+            bool renaming = selected && TryBeginInlineRename();
+            InvalidateSelectionCache();
+            return renaming;
+        }
+
         public Task<bool> SelectChildItemWhenReadyAsync(string childFileName) =>
             SelectChildItemsWhenReadyAsync(new[] { childFileName });
 
@@ -1664,6 +1690,7 @@ namespace LeafTab.Controls
             _innerStatusBarClipPx = -1;
             if (_isDestroyed) return;
             _viewGeneration++;
+            DetachSelectionEventsHook();
             InvalidateSelectionCache();
             SyncBrowserRect();
             AttachDirectUiSubclassIfNeeded();
@@ -1739,6 +1766,7 @@ namespace LeafTab.Controls
                 return;
 
             AttachNavigationTreeFocusObserver();
+            AttachSelectionEventsHookIfNeeded();
 
             IntPtr searchRoot = GetShellViewWindowHandle();
             if (searchRoot == IntPtr.Zero)
@@ -1898,6 +1926,14 @@ namespace LeafTab.Controls
             if (checkFocusParkAfter && !_isDestroyed)
             {
                 ClearUnselectedItemFocusBoxIfNeeded();
+            }
+
+            if (!_isDestroyed &&
+                (uMsg == NativeMethods.WM_LBUTTONUP ||
+                 uMsg == NativeMethods.WM_RBUTTONUP ||
+                 (uMsg == NativeMethods.WM_KEYUP && IsSelectionAffectingVirtualKey(wParam))))
+            {
+                ScheduleSelectionFallbackFromInput();
             }
             return result;
         }
@@ -2106,6 +2142,10 @@ namespace LeafTab.Controls
 
         private void DestroySearchBrowserOnly()
         {
+            if (_selectionHookedSearchMode || _isShowingSearchResults)
+            {
+                DetachSelectionEventsHook();
+            }
             _isFillSearchTransition = false;
             PidlManager.Free(ref _searchResultsPidl);
             if (_searchEventSink != null)
@@ -2153,6 +2193,10 @@ namespace LeafTab.Controls
         {
             try
             {
+                if (disposing)
+                {
+                    DisposeSelectionEvents();
+                }
                 base.Dispose(disposing);
             }
             finally
@@ -2167,6 +2211,7 @@ namespace LeafTab.Controls
         protected override void DestroyWindowCore(HandleRef hwnd)
         {
             _isDestroyed = true;
+            DisposeSelectionEvents();
             DisposeExternalNavigationTracking();
             CancelSearchStateInternal(freeSavedPidl: true);
             DetachDirectUiSubclass();

@@ -744,11 +744,14 @@ namespace LeafTab.Interop
         private const uint SDDL_REVISION_1 = 1;
         private const uint LABEL_SECURITY_INFORMATION = 0x00000010;
         private const uint PIPE_ACCESS_INBOUND = 0x00000001;
+        internal const uint FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000;
         private const uint FILE_FLAG_OVERLAPPED = 0x40000000;
         private const uint WRITE_DAC = 0x00040000;
         private const uint PIPE_TYPE_BYTE = 0x00000000;
         private const uint PIPE_READMODE_BYTE = 0x00000000;
         private const uint PIPE_WAIT = 0x00000000;
+        internal const uint PIPE_REJECT_REMOTE_CLIENTS = 0x00000008;
+        internal const uint InboundNamedPipeMode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
         private const uint PIPE_UNLIMITED_INSTANCES = 255;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -799,7 +802,24 @@ namespace LeafTab.Interop
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr LocalFree(IntPtr hMem);
 
-        public static Microsoft.Win32.SafeHandles.SafePipeHandle? TryCreateCurrentUserMediumIntegrityInboundPipe(string pipeName, string userSid)
+        /// <summary>
+        /// Creates an inbound named pipe restricted to the current user at Medium integrity
+        /// and rejects remote SMB clients at the kernel level (<see cref="PIPE_REJECT_REMOTE_CLIENTS"/>).
+        /// <para>
+        /// <paramref name="isFirstInstance"/> defaults to <see langword="false"/> because
+        /// <c>SingleInstanceService.StartListening</c> uses a concurrent accept loop where the next
+        /// listening pipe instance is created while previously connected instances are still reading
+        /// payloads in <c>ReadClientPayloadAsync</c>; setting <see cref="FILE_FLAG_FIRST_PIPE_INSTANCE"/>
+        /// unconditionally would fail subsequent instances with <c>ERROR_ACCESS_DENIED</c>.
+        /// Primary ownership is already gated by the session-scoped mutex before the accept loop starts,
+        /// while callers creating a strictly exclusive first instance may opt in via
+        /// <paramref name="isFirstInstance"/> = <see langword="true"/>.
+        /// </para>
+        /// </summary>
+        public static Microsoft.Win32.SafeHandles.SafePipeHandle? TryCreateCurrentUserMediumIntegrityInboundPipe(
+            string pipeName,
+            string userSid,
+            bool isFirstInstance = false)
         {
             if (string.IsNullOrWhiteSpace(pipeName) || string.IsNullOrWhiteSpace(userSid))
                 return null;
@@ -821,10 +841,16 @@ namespace LeafTab.Interop
                     bInheritHandle = 0
                 };
 
+                uint openMode = PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | WRITE_DAC;
+                if (isFirstInstance)
+                {
+                    openMode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+                }
+
                 Microsoft.Win32.SafeHandles.SafePipeHandle handle = CreateNamedPipeW(
                     @"\\.\pipe\" + pipeName,
-                    PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | WRITE_DAC,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                    openMode,
+                    InboundNamedPipeMode,
                     PIPE_UNLIMITED_INSTANCES,
                     4096,
                     4096,

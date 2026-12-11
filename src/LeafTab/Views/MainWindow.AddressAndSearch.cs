@@ -20,16 +20,88 @@ namespace LeafTab.Views
 {
     public partial class MainWindow
     {
+        private enum BreadcrumbTransitionKind
+        {
+            None,
+            Push,
+            Pop,
+            SoftFade
+        }
+
+        private static readonly CubicEase s_searchMotionCubicOut = CreateFrozenSearchMotionCubicOut();
+        private static readonly BackEase s_filterPillPopBackEase = CreateFrozenFilterPillPopBackEase();
+
         private Task _addressSuggestionsTask = Task.CompletedTask;
         private string? _addressSuggestionsInput;
         private int _addressCompletionVersion;
+        private bool _isSearchFilterDropdownOpen;
+        private SearchTypeFilter _lastHighlightedSearchTypeFilter = SearchTypeFilter.All;
+        private bool _hasHighlightedSearchTypeFilter;
+        private int _commandBarMorphAnimVersion;
+
+        private static CubicEase CreateFrozenSearchMotionCubicOut()
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            ease.Freeze();
+            return ease;
+        }
+
+        private static BackEase CreateFrozenFilterPillPopBackEase()
+        {
+            var ease = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.25 };
+            ease.Freeze();
+            return ease;
+        }
+
+        private bool CanAnimateAddressAndSearchMotion =>
+            !_skipSessionPersistence && TabDragWin32Helper.AreClientAreaAnimationsEnabled();
+
+        private static TranslateTransform EnsureSearchTranslateTransform(UIElement element)
+        {
+            if (element.RenderTransform is TranslateTransform existing && !existing.IsFrozen)
+                return existing;
+
+            var created = new TranslateTransform(0.0, 0.0);
+            element.RenderTransform = created;
+            return created;
+        }
+
+        private static void StopElementMotionAndReset(UIElement element, bool clearRenderTransform = false)
+        {
+            element.BeginAnimation(UIElement.OpacityProperty, null);
+            element.Opacity = 1.0;
+
+            if (element.RenderTransform is TranslateTransform existingTranslate && !existingTranslate.IsFrozen)
+            {
+                existingTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+                existingTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+                existingTranslate.X = 0.0;
+                existingTranslate.Y = 0.0;
+            }
+            else if (element.RenderTransform is ScaleTransform existingScale && !existingScale.IsFrozen)
+            {
+                existingScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                existingScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                existingScale.ScaleX = 1.0;
+                existingScale.ScaleY = 1.0;
+            }
+
+            if (clearRenderTransform)
+            {
+                element.RenderTransform = null;
+            }
+        }
         // ==================== NAVIGATION & INTERACTIVE BREADCRUMB BAR ====================
 
         private void BackButton_Click(object sender, RoutedEventArgs e)
         {
             if (_selectedTab != null)
             {
-                _selectedTab.NavigateHistoryStep(-1);
+                bool wasSearch = _selectedTab.BrowserHost.IsShowingSearchResults;
+                if (_selectedTab.NavigateHistoryStep(-1) && !wasSearch)
+                {
+                    _suppressNextBreadcrumbSlideTabId = _selectedTab.Id;
+                }
                 UpdateNavigationButtonsState();
                 _selectedTab.BrowserHost.FocusNativeView();
             }
@@ -39,6 +111,10 @@ namespace LeafTab.Views
         {
             if (_selectedTab != null)
             {
+                if (_suppressNextBreadcrumbSlideTabId == _selectedTab.Id)
+                {
+                    _suppressNextBreadcrumbSlideTabId = null;
+                }
                 _selectedTab.NavigateHistoryStep(+1);
                 UpdateNavigationButtonsState();
                 _selectedTab.BrowserHost.FocusNativeView();
@@ -49,7 +125,18 @@ namespace LeafTab.Views
         {
             if (_selectedTab != null)
             {
-                _selectedTab.BrowserHost.NavigateUp();
+                bool wasSearch = _selectedTab.BrowserHost.IsShowingSearchResults;
+                if (_selectedTab.BrowserHost.NavigateUp())
+                {
+                    if (wasSearch)
+                    {
+                        _selectedTab.ResetSearchFilters();
+                    }
+                    else
+                    {
+                        _suppressNextBreadcrumbSlideTabId = _selectedTab.Id;
+                    }
+                }
                 _selectedTab.BrowserHost.FocusNativeView();
             }
         }
@@ -65,7 +152,8 @@ namespace LeafTab.Views
                 return;
 
             _lastPreviewSelectionKey = string.Empty;
-            if (_selectedTab.BrowserHost.IsShowingSearchResults && !string.IsNullOrWhiteSpace(_selectedTab.SearchQuery))
+            if (_selectedTab.BrowserHost.IsShowingSearchResults &&
+                (!string.IsNullOrWhiteSpace(_selectedTab.SearchQuery) || _selectedTab.HasActiveSearchFilters))
             {
                 FastFileSearchService.Shared.InvalidateCache();
                 _ = ExecuteSearchOnTabAsync(_selectedTab, _selectedTab.SearchQuery);
@@ -117,20 +205,21 @@ namespace LeafTab.Views
             UpButton.IsEnabled = _selectedTab.CanNavigateUp;
         }
 
-        private void RebuildBreadcrumbBar(ExplorerTabItem tab)
+        private void RebuildBreadcrumbBar(ExplorerTabItem tab, bool allowSlideAnimation = false)
         {
             BreadcrumbItemsPanel.Children.Clear();
             Style segStyle = (Style)FindResource("GlassBreadcrumbSegmentButtonStyle");
 
             string currentKey = tab.BrowserHost.IsShowingSearchResults
-                ? $"__SEARCH__:{tab.Id}:{tab.SearchQuery}"
+                ? $"__SEARCH__:{tab.Id}:{tab.SearchQuery}:{tab.SearchTypeFilter}:{tab.SearchDateFilter}:{tab.SearchSizeFilter}"
                 : $"{tab.Id}:{tab.AddressText}";
 
             if (tab.BrowserHost.IsShowingSearchResults)
             {
+                string searchSummary = FormatSearchBreadcrumbSummary(tab);
                 var searchLabel = new Button
                 {
-                    Content = $"“{tab.SearchQuery}”在 {tab.Title} 中的搜索结果",
+                    Content = $"“{searchSummary}”在 {tab.Title} 中的搜索结果",
                     Style = segStyle,
                     Foreground = UiBrushes.Get(Color.FromRgb(0x00, 0x62, 0xCC)),
                     FontWeight = FontWeights.Medium,
@@ -142,7 +231,7 @@ namespace LeafTab.Views
                     _selectedTab?.BrowserHost.FocusNativeView();
                 };
                 BreadcrumbItemsPanel.Children.Add(searchLabel);
-                AnimateBreadcrumbIfChanged(currentKey);
+                AnimateBreadcrumbIfChanged(tab.Id, depth: 0, currentKey, allowSlideAnimation: false);
                 return;
             }
 
@@ -192,33 +281,144 @@ namespace LeafTab.Views
             }
 
             BreadcrumbScrollViewer.ScrollToRightEnd();
-            AnimateBreadcrumbIfChanged(currentKey);
+            AnimateBreadcrumbIfChanged(tab.Id, chain.Count, currentKey, allowSlideAnimation);
         }
 
-        private void AnimateBreadcrumbIfChanged(string currentKey)
+        internal static bool ShouldAnimateBreadcrumbSlide(
+            bool allowSlideAnimation,
+            Guid? previousTabId,
+            int previousDepth,
+            string? previousKey,
+            Guid currentTabId,
+            int currentDepth,
+            string currentKey)
         {
-            if (!_skipSessionPersistence &&
-                !string.IsNullOrEmpty(_lastRenderedBreadcrumbKey) &&
-                !string.Equals(_lastRenderedBreadcrumbKey, currentKey, StringComparison.Ordinal))
+            if (!allowSlideAnimation)
+                return false;
+            if (!previousTabId.HasValue || previousTabId.Value != currentTabId)
+                return false;
+            if (string.IsNullOrEmpty(previousKey) || string.Equals(previousKey, currentKey, StringComparison.Ordinal))
+                return false;
+            return previousDepth > 0 && currentDepth > previousDepth;
+        }
+
+        private static BreadcrumbTransitionKind GetBreadcrumbSlideDirection(
+            bool allowSlideAnimation,
+            Guid? previousTabId,
+            int previousDepth,
+            string? previousKey,
+            Guid currentTabId,
+            int currentDepth,
+            string currentKey)
+        {
+            if (!previousTabId.HasValue ||
+                string.IsNullOrEmpty(previousKey) ||
+                string.Equals(previousKey, currentKey, StringComparison.Ordinal))
             {
-                BreadcrumbSlideTransform.X = 0.0;
-                BreadcrumbItemsPanel.Opacity = 1.0;
-
-                var slideAnim = new DoubleAnimation(5.5, 0.0, TimeSpan.FromMilliseconds(135))
-                {
-                    EasingFunction = s_cubicOutEase,
-                    FillBehavior = FillBehavior.Stop
-                };
-                var fadeAnim = new DoubleAnimation(0.45, 1.0, TimeSpan.FromMilliseconds(135))
-                {
-                    EasingFunction = s_cubicOutEase,
-                    FillBehavior = FillBehavior.Stop
-                };
-
-                BreadcrumbSlideTransform.BeginAnimation(TranslateTransform.XProperty, slideAnim);
-                BreadcrumbItemsPanel.BeginAnimation(UIElement.OpacityProperty, fadeAnim);
+                return BreadcrumbTransitionKind.None;
             }
 
+            if (previousTabId.Value != currentTabId)
+            {
+                return BreadcrumbTransitionKind.SoftFade;
+            }
+
+            if (previousDepth <= 0 || currentDepth <= 0)
+            {
+                return BreadcrumbTransitionKind.SoftFade;
+            }
+
+            if (ShouldAnimateBreadcrumbSlide(
+                    allowSlideAnimation,
+                    previousTabId,
+                    previousDepth,
+                    previousKey,
+                    currentTabId,
+                    currentDepth,
+                    currentKey))
+            {
+                return BreadcrumbTransitionKind.Push;
+            }
+
+            if (!allowSlideAnimation || currentDepth < previousDepth)
+            {
+                return BreadcrumbTransitionKind.Pop;
+            }
+
+            return BreadcrumbTransitionKind.SoftFade;
+        }
+
+        private void AnimateBreadcrumbIfChanged(Guid tabId, int depth, string currentKey, bool allowSlideAnimation)
+        {
+            BreadcrumbSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+            BreadcrumbItemsPanel.BeginAnimation(UIElement.OpacityProperty, null);
+            BreadcrumbSlideTransform.X = 0.0;
+            BreadcrumbItemsPanel.Opacity = 1.0;
+
+            if (CanAnimateAddressAndSearchMotion)
+            {
+                BreadcrumbTransitionKind transition = GetBreadcrumbSlideDirection(
+                    allowSlideAnimation,
+                    _lastRenderedBreadcrumbTabId,
+                    _lastRenderedBreadcrumbDepth,
+                    _lastRenderedBreadcrumbKey,
+                    tabId,
+                    depth,
+                    currentKey);
+
+                switch (transition)
+                {
+                    case BreadcrumbTransitionKind.Push:
+                    {
+                        var duration = TimeSpan.FromMilliseconds(185);
+                        var slideAnim = new DoubleAnimation(12.0, 0.0, duration)
+                        {
+                            EasingFunction = s_searchMotionCubicOut,
+                            FillBehavior = FillBehavior.Stop
+                        };
+                        var fadeAnim = new DoubleAnimation(0.20, 1.0, duration)
+                        {
+                            EasingFunction = s_searchMotionCubicOut,
+                            FillBehavior = FillBehavior.Stop
+                        };
+                        BreadcrumbSlideTransform.BeginAnimation(TranslateTransform.XProperty, slideAnim, HandoffBehavior.SnapshotAndReplace);
+                        BreadcrumbItemsPanel.BeginAnimation(UIElement.OpacityProperty, fadeAnim, HandoffBehavior.SnapshotAndReplace);
+                        break;
+                    }
+
+                    case BreadcrumbTransitionKind.Pop:
+                    {
+                        var duration = TimeSpan.FromMilliseconds(170);
+                        var slideAnim = new DoubleAnimation(-9.0, 0.0, duration)
+                        {
+                            EasingFunction = s_searchMotionCubicOut,
+                            FillBehavior = FillBehavior.Stop
+                        };
+                        var fadeAnim = new DoubleAnimation(0.35, 1.0, duration)
+                        {
+                            EasingFunction = s_searchMotionCubicOut,
+                            FillBehavior = FillBehavior.Stop
+                        };
+                        BreadcrumbSlideTransform.BeginAnimation(TranslateTransform.XProperty, slideAnim, HandoffBehavior.SnapshotAndReplace);
+                        BreadcrumbItemsPanel.BeginAnimation(UIElement.OpacityProperty, fadeAnim, HandoffBehavior.SnapshotAndReplace);
+                        break;
+                    }
+
+                    case BreadcrumbTransitionKind.SoftFade:
+                    {
+                        var fadeAnim = new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(140))
+                        {
+                            EasingFunction = s_searchMotionCubicOut,
+                            FillBehavior = FillBehavior.Stop
+                        };
+                        BreadcrumbItemsPanel.BeginAnimation(UIElement.OpacityProperty, fadeAnim, HandoffBehavior.SnapshotAndReplace);
+                        break;
+                    }
+                }
+            }
+
+            _lastRenderedBreadcrumbTabId = tabId;
+            _lastRenderedBreadcrumbDepth = depth;
             _lastRenderedBreadcrumbKey = currentKey;
         }
 
@@ -552,11 +752,23 @@ namespace LeafTab.Views
                 _suppressAddressSuggestUpdate = false;
             }
 
+            bool wasEditing = AddressEditGrid.Visibility == Visibility.Visible;
             BreadcrumbContainerGrid.Visibility = Visibility.Collapsed;
             AddressEditGrid.Visibility = Visibility.Visible;
             AddressBoxBorder.Background = Brushes.White;
             AddressBoxBorder.BorderBrush = UiBrushes.Get(Color.FromArgb(0xB8, 0x00, 0x7A, 0xFF));
             AddressBoxBorder.BorderThickness = new Thickness(1.4);
+
+            StopElementMotionAndReset(AddressEditGrid);
+            if (!wasEditing && CanAnimateAddressAndSearchMotion)
+            {
+                var editFade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(150))
+                {
+                    EasingFunction = s_searchMotionCubicOut,
+                    FillBehavior = FillBehavior.Stop
+                };
+                AddressEditGrid.BeginAnimation(UIElement.OpacityProperty, editFade, HandoffBehavior.SnapshotAndReplace);
+            }
 
             bool selectAllOnFirstFocus = true;
             void FocusAddressEditor()
@@ -594,11 +806,24 @@ namespace LeafTab.Views
             _addressSuggestionsInput = null;
             AddressSuggestListBox.ItemsSource = null;
             AddressSuggestPopup.IsOpen = false;
+            bool wasEditing = AddressEditGrid.Visibility == Visibility.Visible;
             AddressEditGrid.Visibility = Visibility.Collapsed;
             BreadcrumbContainerGrid.Visibility = Visibility.Visible;
             AddressBoxBorder.Background = UiBrushes.Get(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF));
             AddressBoxBorder.BorderBrush = UiBrushes.Get(Color.FromArgb(0x16, 0x0F, 0x17, 0x2A));
             AddressBoxBorder.BorderThickness = new Thickness(1);
+
+            StopElementMotionAndReset(AddressEditGrid);
+            StopElementMotionAndReset(BreadcrumbScrollViewer);
+            if (wasEditing && CanAnimateAddressAndSearchMotion)
+            {
+                var breadcrumbFade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(150))
+                {
+                    EasingFunction = s_searchMotionCubicOut,
+                    FillBehavior = FillBehavior.Stop
+                };
+                BreadcrumbScrollViewer.BeginAnimation(UIElement.OpacityProperty, breadcrumbFade, HandoffBehavior.SnapshotAndReplace);
+            }
         }
 
         private void RefreshAddressSuggestions(bool showDefaultHistory) =>
@@ -877,10 +1102,457 @@ namespace LeafTab.Views
         private void UpdateSearchBoxVisuals()
         {
             bool hasText = !string.IsNullOrEmpty(SearchTextBox.Text);
+            bool hasActiveSearch = (_selectedTab?.BrowserHost.IsShowingSearchResults ?? false) ||
+                                   (_selectedTab?.HasActiveSearchFilters ?? false);
             SearchPlaceholderText.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
-            ClearSearchButton.Visibility = (hasText || (_selectedTab?.BrowserHost.IsShowingSearchResults ?? false))
+            ClearSearchButton.Visibility = (hasText || hasActiveSearch)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+        }
+
+        private bool IsSearchFilterBarActive()
+        {
+            return _enableSearchCommandBarMorph &&
+                   (SearchTextBox.IsKeyboardFocusWithin ||
+                    _isSearchFilterDropdownOpen ||
+                    (_selectedTab != null &&
+                     (_selectedTab.BrowserHost.IsShowingSearchResults ||
+                      _selectedTab.HasActiveSearchFilters ||
+                      !string.IsNullOrWhiteSpace(SearchTextBox.Text))));
+        }
+
+        private void SyncSearchFilterBarForActiveTab(SelectionStatusInfo? sel = null)
+        {
+            if (CommandBarNormalGrid == null || SearchFilterBarGrid == null)
+                return;
+
+            bool wasShowingSearchBar = SearchFilterBarGrid.Visibility == Visibility.Visible;
+            bool showSearchBar = IsSearchFilterBarActive();
+            bool modeChanged = wasShowingSearchBar != showSearchBar;
+
+            CommandBarNormalGrid.Visibility = showSearchBar ? Visibility.Collapsed : Visibility.Visible;
+            SearchFilterBarGrid.Visibility = showSearchBar ? Visibility.Visible : Visibility.Collapsed;
+
+            if (modeChanged)
+            {
+                int animVersion = ++_commandBarMorphAnimVersion;
+                StopElementMotionAndReset(CommandBarNormalGrid, clearRenderTransform: true);
+                StopElementMotionAndReset(SearchFilterBarGrid, clearRenderTransform: true);
+
+                if (CanAnimateAddressAndSearchMotion)
+                {
+                    UIElement incoming = showSearchBar ? (UIElement)SearchFilterBarGrid : CommandBarNormalGrid;
+                    double offsetY = showSearchBar ? 5.0 : -4.0;
+                    var duration = TimeSpan.FromMilliseconds(showSearchBar ? 200 : 185);
+                    TranslateTransform translate = EnsureSearchTranslateTransform(incoming);
+
+                    var fadeAnim = new DoubleAnimation(0.0, 1.0, duration)
+                    {
+                        EasingFunction = s_searchMotionCubicOut,
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    var slideAnim = new DoubleAnimation(offsetY, 0.0, duration)
+                    {
+                        EasingFunction = s_searchMotionCubicOut,
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    slideAnim.Completed += (_, _) =>
+                    {
+                        if (animVersion == _commandBarMorphAnimVersion)
+                        {
+                            incoming.RenderTransform = null;
+                        }
+                    };
+
+                    incoming.BeginAnimation(UIElement.OpacityProperty, fadeAnim, HandoffBehavior.SnapshotAndReplace);
+                    translate.BeginAnimation(TranslateTransform.YProperty, slideAnim, HandoffBehavior.SnapshotAndReplace);
+                }
+            }
+
+            if (!showSearchBar)
+            {
+                _hasHighlightedSearchTypeFilter = false;
+                return;
+            }
+
+            SearchTypeFilter activeType = _selectedTab?.SearchTypeFilter ?? SearchTypeFilter.All;
+            SearchDateFilter activeDate = _selectedTab?.SearchDateFilter ?? SearchDateFilter.Any;
+            SearchSizeFilter activeSize = _selectedTab?.SearchSizeFilter ?? SearchSizeFilter.Any;
+
+            ApplySearchFilterPillStyle(SearchFilterAllButton, activeType == SearchTypeFilter.All);
+            ApplySearchFilterPillStyle(SearchFilterImageButton, activeType == SearchTypeFilter.Image);
+            ApplySearchFilterPillStyle(SearchFilterDocButton, activeType == SearchTypeFilter.Document);
+            ApplySearchFilterPillStyle(SearchFilterCodeButton, activeType == SearchTypeFilter.Code);
+            ApplySearchFilterPillStyle(SearchFilterFolderButton, activeType == SearchTypeFilter.Folder);
+
+            if (!modeChanged &&
+                _hasHighlightedSearchTypeFilter &&
+                activeType != _lastHighlightedSearchTypeFilter &&
+                CanAnimateAddressAndSearchMotion)
+            {
+                Button? activePill = GetSearchTypeFilterButton(activeType);
+                if (activePill != null)
+                {
+                    AnimateFilterPillPop(activePill);
+                }
+            }
+
+            _lastHighlightedSearchTypeFilter = activeType;
+            _hasHighlightedSearchTypeFilter = true;
+
+            ApplySearchFilterPillStyle(SearchFilterDateButton, activeDate != SearchDateFilter.Any);
+            ApplySearchFilterPillStyle(SearchFilterSizeButton, activeSize != SearchSizeFilter.Any);
+
+            SearchFilterDateText.Text = FormatSearchDateFilterLabel(activeDate);
+            SearchFilterSizeText.Text = FormatSearchSizeFilterLabel(activeSize);
+
+            int selectedItems = sel.HasValue
+                ? sel.Value.SelectedItems
+                : (_selectedTab != null && _selectedTab.BrowserHost.IsShowingSearchResults
+                    ? _selectedTab.BrowserHost.GetSelectionStatus(computeBytes: false).SelectedItems
+                    : 0);
+            bool hasSearchSelection = _selectedTab != null &&
+                                      _selectedTab.BrowserHost.IsShowingSearchResults &&
+                                      selectedItems > 0;
+            SearchSelectionActionsPanel.Visibility = hasSearchSelection ? Visibility.Visible : Visibility.Collapsed;
+            SearchOpenLocationButton.IsEnabled = hasSearchSelection && selectedItems == 1;
+            SearchCopyButton.IsEnabled = hasSearchSelection;
+            SearchDeleteButton.IsEnabled = hasSearchSelection;
+        }
+
+        private Button? GetSearchTypeFilterButton(SearchTypeFilter filter) => filter switch
+        {
+            SearchTypeFilter.All => SearchFilterAllButton,
+            SearchTypeFilter.Image => SearchFilterImageButton,
+            SearchTypeFilter.Document => SearchFilterDocButton,
+            SearchTypeFilter.Code => SearchFilterCodeButton,
+            SearchTypeFilter.Folder => SearchFilterFolderButton,
+            _ => null
+        };
+
+        private static void AnimateFilterPillPop(Button pill)
+        {
+            pill.RenderTransformOrigin = new Point(0.5, 0.5);
+            ScaleTransform scale;
+            if (pill.RenderTransform is ScaleTransform existing && !existing.IsFrozen)
+            {
+                scale = existing;
+            }
+            else
+            {
+                scale = new ScaleTransform(1.0, 1.0);
+                pill.RenderTransform = scale;
+            }
+
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            scale.ScaleX = 1.0;
+            scale.ScaleY = 1.0;
+
+            var duration = TimeSpan.FromMilliseconds(150);
+            var popX = new DoubleAnimation(0.95, 1.0, duration)
+            {
+                EasingFunction = s_filterPillPopBackEase,
+                FillBehavior = FillBehavior.Stop
+            };
+            var popY = new DoubleAnimation(0.95, 1.0, duration)
+            {
+                EasingFunction = s_filterPillPopBackEase,
+                FillBehavior = FillBehavior.Stop
+            };
+
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, popX, HandoffBehavior.SnapshotAndReplace);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, popY, HandoffBehavior.SnapshotAndReplace);
+        }
+
+        private static void ApplySearchFilterPillStyle(Button button, bool isActive)
+        {
+            button.Background = isActive
+                ? UiBrushes.Get(Color.FromArgb(0x1F, 0x00, 0x7A, 0xFF))
+                : Brushes.Transparent;
+            button.BorderBrush = isActive
+                ? UiBrushes.Get(Color.FromArgb(0x3D, 0x00, 0x7A, 0xFF))
+                : Brushes.Transparent;
+            button.Foreground = UiBrushes.Get(
+                isActive ? Color.FromRgb(0x00, 0x62, 0xCC) : Color.FromRgb(0x1E, 0x29, 0x3B));
+            button.FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+
+        private static string FormatSearchDateFilterLabel(SearchDateFilter filter) => filter switch
+        {
+            SearchDateFilter.Today => "今天",
+            SearchDateFilter.ThisWeek => "本周",
+            SearchDateFilter.ThisMonth => "本月",
+            _ => "时间"
+        };
+
+        private static string FormatSearchSizeFilterLabel(SearchSizeFilter filter) => filter switch
+        {
+            SearchSizeFilter.Over10MB => "> 10 MB",
+            SearchSizeFilter.Over100MB => "> 100 MB",
+            SearchSizeFilter.Empty => "空文件",
+            _ => "大小"
+        };
+
+        private static string FormatSearchBreadcrumbSummary(ExplorerTabItem tab)
+        {
+            string queryText = (tab.SearchQuery ?? string.Empty).Trim();
+            if (!tab.HasActiveSearchFilters)
+                return queryText;
+
+            var labels = new List<string>(4);
+            if (!string.IsNullOrEmpty(queryText))
+                labels.Add(queryText);
+
+            switch (tab.SearchTypeFilter)
+            {
+                case SearchTypeFilter.Image: labels.Add("图片"); break;
+                case SearchTypeFilter.Document: labels.Add("文档"); break;
+                case SearchTypeFilter.Code: labels.Add("代码"); break;
+                case SearchTypeFilter.Folder: labels.Add("文件夹"); break;
+            }
+
+            if (tab.SearchDateFilter != SearchDateFilter.Any)
+                labels.Add(FormatSearchDateFilterLabel(tab.SearchDateFilter));
+
+            if (tab.SearchSizeFilter != SearchSizeFilter.Any)
+                labels.Add(FormatSearchSizeFilterLabel(tab.SearchSizeFilter));
+
+            return string.Join(" · ", labels);
+        }
+
+        internal static SearchTypeFilter CycleSearchTypeFilter(SearchTypeFilter current, bool reverse = false)
+        {
+            const int count = 5;
+            int next = ((int)current + (reverse ? count - 1 : 1)) % count;
+            return (SearchTypeFilter)next;
+        }
+
+        internal static SearchTypeFilter ToggleSearchTypeFilter(SearchTypeFilter current, SearchTypeFilter clicked)
+        {
+            if (clicked == SearchTypeFilter.All)
+                return SearchTypeFilter.All;
+            return current == clicked ? SearchTypeFilter.All : clicked;
+        }
+
+        internal static SearchDateFilter CycleSearchDateFilter(SearchDateFilter current)
+        {
+            const int count = 4;
+            return (SearchDateFilter)(((int)current + 1) % count);
+        }
+
+        internal static bool TryClearOneSearchFilterStep(ExplorerTabItem? tab)
+        {
+            if (tab == null)
+                return false;
+
+            if (tab.SearchSizeFilter != SearchSizeFilter.Any)
+            {
+                tab.SearchSizeFilter = SearchSizeFilter.Any;
+                return true;
+            }
+
+            if (tab.SearchDateFilter != SearchDateFilter.Any)
+            {
+                tab.SearchDateFilter = SearchDateFilter.Any;
+                return true;
+            }
+
+            if (tab.SearchTypeFilter != SearchTypeFilter.All)
+            {
+                tab.SearchTypeFilter = SearchTypeFilter.All;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void ApplyActiveSearchFiltersChanged()
+        {
+            if (_selectedTab == null)
+                return;
+
+            _searchDebounceTimer.Stop();
+            _pendingSearchTab = null;
+
+            UpdateSearchBoxVisuals();
+            SyncSearchFilterBarForActiveTab();
+
+            string effectiveQuery = FastFileSearchService.ComposeEffectiveSearchQuery(
+                _selectedTab.SearchQuery,
+                _selectedTab.SearchTypeFilter,
+                _selectedTab.SearchDateFilter,
+                _selectedTab.SearchSizeFilter);
+
+            if (string.IsNullOrEmpty(effectiveQuery))
+            {
+                if (_selectedTab.BrowserHost.IsShowingSearchResults)
+                {
+                    _selectedTab.BrowserHost.ExitSearchMode();
+                }
+                UpdateNavigationButtonsState();
+                UpdateCommandBarAndStatus(computeBytes: false);
+                return;
+            }
+
+            _ = RunDebouncedSearchAsync(_selectedTab);
+        }
+
+        private void SearchFilterTypeButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_selectedTab == null || sender is not FrameworkElement el || el.Tag is not string rawTag)
+                return;
+
+            if (!Enum.TryParse(rawTag, ignoreCase: true, out SearchTypeFilter clicked))
+                return;
+
+            _selectedTab.SearchTypeFilter = ToggleSearchTypeFilter(_selectedTab.SearchTypeFilter, clicked);
+            ApplyActiveSearchFiltersChanged();
+        }
+
+        private void SearchFilterDateButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_selectedTab == null)
+                return;
+
+            var menu = CreateLiquidGlassContextMenu(SearchFilterDateButton);
+            void AddDateOption(string label, SearchDateFilter option)
+            {
+                var item = new MenuItem
+                {
+                    Header = label,
+                    IsChecked = _selectedTab.SearchDateFilter == option
+                };
+                item.Click += (_, _) =>
+                {
+                    if (_selectedTab == null)
+                        return;
+                    _selectedTab.SearchDateFilter = option;
+                    ApplyActiveSearchFiltersChanged();
+                };
+                menu.Items.Add(item);
+            }
+
+            AddDateOption("不限时间", SearchDateFilter.Any);
+            AddDateOption("今天", SearchDateFilter.Today);
+            AddDateOption("本周", SearchDateFilter.ThisWeek);
+            AddDateOption("本月", SearchDateFilter.ThisMonth);
+
+            _isSearchFilterDropdownOpen = true;
+            menu.Closed += (_, _) =>
+            {
+                _isSearchFilterDropdownOpen = false;
+                SyncSearchFilterBarForActiveTab();
+            };
+            menu.IsOpen = true;
+            if (!menu.IsOpen)
+            {
+                _isSearchFilterDropdownOpen = false;
+                SyncSearchFilterBarForActiveTab();
+            }
+        }
+
+        private void SearchFilterSizeButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_selectedTab == null)
+                return;
+
+            var menu = CreateLiquidGlassContextMenu(SearchFilterSizeButton);
+            void AddSizeOption(string label, SearchSizeFilter option)
+            {
+                var item = new MenuItem
+                {
+                    Header = label,
+                    IsChecked = _selectedTab.SearchSizeFilter == option
+                };
+                item.Click += (_, _) =>
+                {
+                    if (_selectedTab == null)
+                        return;
+                    _selectedTab.SearchSizeFilter = option;
+                    ApplyActiveSearchFiltersChanged();
+                };
+                menu.Items.Add(item);
+            }
+
+            AddSizeOption("不限大小", SearchSizeFilter.Any);
+            AddSizeOption("大于 10 MB", SearchSizeFilter.Over10MB);
+            AddSizeOption("大于 100 MB", SearchSizeFilter.Over100MB);
+            AddSizeOption("空文件 (0 B)", SearchSizeFilter.Empty);
+
+            _isSearchFilterDropdownOpen = true;
+            menu.Closed += (_, _) =>
+            {
+                _isSearchFilterDropdownOpen = false;
+                SyncSearchFilterBarForActiveTab();
+            };
+            menu.IsOpen = true;
+            if (!menu.IsOpen)
+            {
+                _isSearchFilterDropdownOpen = false;
+                SyncSearchFilterBarForActiveTab();
+            }
+        }
+
+        private void SearchExitButton_Click(object sender, RoutedEventArgs e)
+        {
+            ClearAndExitSearch();
+            _selectedTab?.BrowserHost.FocusNativeView();
+        }
+
+        private void SearchTextBox_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (!_enableSearchCommandBarMorph || _selectedTab == null)
+                return;
+
+            Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+            ModifierKeys mods = Keyboard.Modifiers;
+
+            if (key == Key.Tab && (mods & (ModifierKeys.Control | ModifierKeys.Alt)) == 0)
+            {
+                bool reverse = (mods & ModifierKeys.Shift) != 0;
+                _selectedTab.SearchTypeFilter = CycleSearchTypeFilter(_selectedTab.SearchTypeFilter, reverse);
+                e.Handled = true;
+                ApplyActiveSearchFiltersChanged();
+                return;
+            }
+
+            if (mods == ModifierKeys.Alt)
+            {
+                SearchTypeFilter? jumpType = key switch
+                {
+                    Key.D1 or Key.NumPad1 => SearchTypeFilter.All,
+                    Key.D2 or Key.NumPad2 => SearchTypeFilter.Image,
+                    Key.D3 or Key.NumPad3 => SearchTypeFilter.Document,
+                    Key.D4 or Key.NumPad4 => SearchTypeFilter.Code,
+                    Key.D5 or Key.NumPad5 => SearchTypeFilter.Folder,
+                    _ => null
+                };
+                if (jumpType.HasValue)
+                {
+                    _selectedTab.SearchTypeFilter = jumpType.Value;
+                    e.Handled = true;
+                    ApplyActiveSearchFiltersChanged();
+                    return;
+                }
+
+                if (key == Key.T)
+                {
+                    _selectedTab.SearchDateFilter = CycleSearchDateFilter(_selectedTab.SearchDateFilter);
+                    e.Handled = true;
+                    ApplyActiveSearchFiltersChanged();
+                    return;
+                }
+            }
+
+            if (mods == ModifierKeys.None &&
+                key == Key.Back &&
+                SearchTextBox.Text.Length == 0 &&
+                TryClearOneSearchFilterStep(_selectedTab))
+            {
+                e.Handled = true;
+                ApplyActiveSearchFiltersChanged();
+            }
         }
 
         private void SearchTextBox_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
@@ -888,6 +1560,7 @@ namespace LeafTab.Views
             SearchBoxBorder.Background = Brushes.White;
             SearchBoxBorder.BorderBrush = UiBrushes.Get(Color.FromArgb(0xB8, 0x00, 0x7A, 0xFF));
             SearchBoxBorder.BorderThickness = new Thickness(1.4);
+            SyncSearchFilterBarForActiveTab();
         }
 
         private void SearchTextBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
@@ -895,19 +1568,30 @@ namespace LeafTab.Views
             SearchBoxBorder.Background = UiBrushes.Get(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF));
             SearchBoxBorder.BorderBrush = UiBrushes.Get(Color.FromArgb(0x16, 0x0F, 0x17, 0x2A));
             SearchBoxBorder.BorderThickness = new Thickness(1);
+            SyncSearchFilterBarForActiveTab();
         }
 
         private void SearchTextBox_TextChanged(object sender, TextChangedEventArgs e)
         {
             UpdateSearchBoxVisuals();
             if (_suppressSearchTextChanged || _selectedTab == null)
+            {
+                SyncSearchFilterBarForActiveTab();
                 return;
+            }
 
             _selectedTab.SearchQuery = SearchTextBox.Text;
             _searchDebounceTimer.Stop();
             _pendingSearchTab = null;
+            SyncSearchFilterBarForActiveTab();
 
-            if (string.IsNullOrWhiteSpace(SearchTextBox.Text))
+            string effectiveQuery = FastFileSearchService.ComposeEffectiveSearchQuery(
+                _selectedTab.SearchQuery,
+                _selectedTab.SearchTypeFilter,
+                _selectedTab.SearchDateFilter,
+                _selectedTab.SearchSizeFilter);
+
+            if (string.IsNullOrWhiteSpace(effectiveQuery))
             {
                 if (_selectedTab.BrowserHost.IsShowingSearchResults)
                 {
@@ -944,7 +1628,12 @@ namespace LeafTab.Views
                 _pendingSearchTab = null;
             }
             tab.SearchQuery = string.Empty;
-            if (ReferenceEquals(_selectedTab, tab)) SetSearchBoxTextSilently(string.Empty);
+            tab.ResetSearchFilters();
+            if (ReferenceEquals(_selectedTab, tab))
+            {
+                SetSearchBoxTextSilently(string.Empty);
+                SyncSearchFilterBarForActiveTab();
+            }
         }
 
         private async void SearchTextBox_KeyDown(object sender, KeyEventArgs e)
@@ -975,7 +1664,8 @@ namespace LeafTab.Views
         {
             _searchDebounceTimer.Stop();
             _pendingSearchTab = null;
-            if (string.IsNullOrWhiteSpace(SearchTextBox.Text))
+            bool hasFilter = _selectedTab?.HasActiveSearchFilters == true;
+            if (string.IsNullOrWhiteSpace(SearchTextBox.Text) && !hasFilter)
             {
                 FocusSearchBox();
                 return;
@@ -1001,9 +1691,11 @@ namespace LeafTab.Views
             if (_selectedTab != null)
             {
                 _selectedTab.SearchQuery = string.Empty;
+                _selectedTab.ResetSearchFilters();
                 _selectedTab.BrowserHost.ExitSearchMode();
             }
             SetSearchBoxTextSilently(string.Empty);
+            SyncSearchFilterBarForActiveTab();
             UpdateNavigationButtonsState();
             UpdateCommandBarAndStatus(computeBytes: false);
         }
@@ -1018,15 +1710,25 @@ namespace LeafTab.Views
             if (targetTab == null || !_tabs.Contains(targetTab))
                 return 0;
 
-            string query = (rawQuery ?? string.Empty).Trim();
-            if (string.IsNullOrEmpty(query))
+            string userText = (rawQuery ?? string.Empty).Trim();
+            string effectiveQuery = FastFileSearchService.ComposeEffectiveSearchQuery(
+                userText,
+                targetTab.SearchTypeFilter,
+                targetTab.SearchDateFilter,
+                targetTab.SearchSizeFilter);
+
+            if (string.IsNullOrEmpty(effectiveQuery))
                 return 0;
 
-            targetTab.SearchQuery = query;
+            targetTab.SearchQuery = userText;
+            int initialLimit = _searchInitialLimit > 0
+                ? _searchInitialLimit
+                : ExplorerBrowserHost.DefaultMaxSearchResults;
             int found = await targetTab.BrowserHost.StartSearchAsync(
-                query,
+                effectiveQuery,
                 targetTab.CurrentPidl,
-                targetTab.FileSystemPath);
+                targetTab.FileSystemPath,
+                initialLimit);
 
             if (ReferenceEquals(_selectedTab, targetTab))
             {

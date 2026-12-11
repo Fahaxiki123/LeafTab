@@ -15,8 +15,43 @@ namespace LeafTab.Services
     internal static class AppConfigService
     {
         private static string? _resolvedConfigPath;
+        private static volatile int _defaultConfigConservativeModeCache = -1;
 
         public static string ConfigFilePath => _resolvedConfigPath ??= ResolveConfigFilePath();
+
+        private static DataContractJsonSerializer CreateSerializer() =>
+            new DataContractJsonSerializer(
+                typeof(AppConfig),
+                new DataContractJsonSerializerSettings
+                {
+                    IgnoreExtensionDataObject = false,
+                    UseSimpleDictionaryFormat = true
+                });
+
+        internal static bool GetConservativeTakeoverModeForDefaultConfig()
+        {
+            int cached = _defaultConfigConservativeModeCache;
+            if (cached >= 0)
+                return cached == 1;
+
+            try
+            {
+                return Load().ConservativeTakeoverMode;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void UpdateDefaultConservativeModeCacheIfApplicable(string path, string? customPath, AppConfig config)
+        {
+            if (customPath == null ||
+                (_resolvedConfigPath != null && ShellAssociationRecovery.PathsEqual(path, _resolvedConfigPath)))
+            {
+                _defaultConfigConservativeModeCache = config.ConservativeTakeoverMode ? 1 : 0;
+            }
+        }
 
         private static string ResolveConfigFilePath()
         {
@@ -115,6 +150,7 @@ namespace LeafTab.Services
                 if (primary != null)
                 {
                     EnsureDefaultBookmarksIfNeeded(primary);
+                    UpdateDefaultConservativeModeCacheIfApplicable(path, customPath, primary);
                     return primary;
                 }
 
@@ -122,12 +158,14 @@ namespace LeafTab.Services
                 if (backup != null)
                 {
                     EnsureDefaultBookmarksIfNeeded(backup);
+                    UpdateDefaultConservativeModeCacheIfApplicable(path, customPath, backup);
                     return backup;
                 }
             }
 
             var fresh = new AppConfig();
             EnsureDefaultBookmarksIfNeeded(fresh);
+            UpdateDefaultConservativeModeCacheIfApplicable(path, customPath, fresh);
             return fresh;
         }
 
@@ -142,7 +180,7 @@ namespace LeafTab.Services
                 if (raw.Length == 0)
                     return null;
 
-                var serializer = new DataContractJsonSerializer(typeof(AppConfig));
+                DataContractJsonSerializer serializer = CreateSerializer();
                 using var ms = new MemoryStream(raw);
                 if (serializer.ReadObject(ms) is AppConfig loaded)
                 {
@@ -172,7 +210,7 @@ namespace LeafTab.Services
                 if (!string.IsNullOrEmpty(dir))
                     Directory.CreateDirectory(dir);
 
-                var serializer = new DataContractJsonSerializer(typeof(AppConfig));
+                DataContractJsonSerializer serializer = CreateSerializer();
                 byte[] payload;
                 using (var ms = new MemoryStream())
                 {
@@ -202,6 +240,7 @@ namespace LeafTab.Services
                     try
                     {
                         File.Replace(tempPath, path, replacementBackup, ignoreMetadataErrors: true);
+                        UpdateDefaultConservativeModeCacheIfApplicable(path, customPath, config);
                         return true;
                     }
                     catch (IOException ex) when ((ex.HResult & 0xffff) == 1 || (ex.HResult & 0xffff) == 50)
@@ -210,11 +249,13 @@ namespace LeafTab.Services
                         if (replacementBackup != null) File.Copy(path, replacementBackup, overwrite: true);
                         File.Copy(tempPath, path, overwrite: true);
                         File.Delete(tempPath);
+                        UpdateDefaultConservativeModeCacheIfApplicable(path, customPath, config);
                         return true;
                     }
                 }
 
                 File.Move(tempPath, path);
+                UpdateDefaultConservativeModeCacheIfApplicable(path, customPath, config);
                 return true;
             }
             catch (Exception ex)

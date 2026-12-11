@@ -11,6 +11,31 @@ using LeafTab.Shared;
 
 namespace LeafTab.Models
 {
+    internal enum SearchTypeFilter
+    {
+        All = 0,
+        Image = 1,
+        Document = 2,
+        Code = 3,
+        Folder = 4
+    }
+
+    internal enum SearchDateFilter
+    {
+        Any = 0,
+        Today = 1,
+        ThisWeek = 2,
+        ThisMonth = 3
+    }
+
+    internal enum SearchSizeFilter
+    {
+        Any = 0,
+        Over10MB = 1,
+        Over100MB = 2,
+        Empty = 3
+    }
+
     internal sealed class TabHistoryEntry
     {
         public string ParsingName { get; set; } = string.Empty;
@@ -35,6 +60,9 @@ namespace LeafTab.Models
         private string? _fileSystemPath;
         private string _toolTipText = "此电脑";
         private string _searchQuery = string.Empty;
+        private SearchTypeFilter _searchTypeFilter;
+        private SearchDateFilter _searchDateFilter;
+        private SearchSizeFilter _searchSizeFilter;
         private ImageSource? _icon;
         private bool _isSelected;
         private bool _isDragHoverTarget;
@@ -80,6 +108,60 @@ namespace LeafTab.Models
         {
             get => _searchQuery;
             set { if (_searchQuery != value) { _searchQuery = value; OnPropertyChanged(); } }
+        }
+
+        internal SearchTypeFilter SearchTypeFilter
+        {
+            get => _searchTypeFilter;
+            set
+            {
+                if (_searchTypeFilter != value)
+                {
+                    _searchTypeFilter = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(HasActiveSearchFilters));
+                }
+            }
+        }
+
+        internal SearchDateFilter SearchDateFilter
+        {
+            get => _searchDateFilter;
+            set
+            {
+                if (_searchDateFilter != value)
+                {
+                    _searchDateFilter = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(HasActiveSearchFilters));
+                }
+            }
+        }
+
+        internal SearchSizeFilter SearchSizeFilter
+        {
+            get => _searchSizeFilter;
+            set
+            {
+                if (_searchSizeFilter != value)
+                {
+                    _searchSizeFilter = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(HasActiveSearchFilters));
+                }
+            }
+        }
+
+        internal bool HasActiveSearchFilters =>
+            _searchTypeFilter != SearchTypeFilter.All ||
+            _searchDateFilter != SearchDateFilter.Any ||
+            _searchSizeFilter != SearchSizeFilter.Any;
+
+        internal void ResetSearchFilters()
+        {
+            SearchTypeFilter = SearchTypeFilter.All;
+            SearchDateFilter = SearchDateFilter.Any;
+            SearchSizeFilter = SearchSizeFilter.Any;
         }
 
         public ImageSource? Icon
@@ -252,7 +334,11 @@ namespace LeafTab.Models
                 if (delta > 0) return false;
                 CancelHistoryResolution();
                 bool exited = BrowserHost.ExitSearchMode();
-                if (exited) SearchQuery = string.Empty;
+                if (exited)
+                {
+                    SearchQuery = string.Empty;
+                    ResetSearchFilters();
+                }
                 return exited;
             }
 
@@ -298,6 +384,7 @@ namespace LeafTab.Models
                 _pendingHistoryIndex = targetIdx;
                 _suppressNextHistoryPush = true;
                 SearchQuery = string.Empty;
+                ResetSearchFilters();
                 if (!BrowserHost.NavigateToPidl(targetPidl))
                 {
                     _pendingHistoryIndex = -1;

@@ -36,8 +36,55 @@ static volatile LONG g_moduleRefCount = 0;
 static SRWLOCK g_realFrameLock = SRWLOCK_INIT;
 static HMODULE g_realExplorerFrame = nullptr;
 
+// Verified Windows 10 (1507+, build 10240) through Windows 11 servicing range for the
+// undocumented IExplorerLauncher ({9b25c299-03b6-4a14-827d-095485d0c022}) COM ABI.
+// Any pre-Win10 build or future major OS version bypasses our wrapper cleanly.
+static constexpr DWORD kMinSupportedWindowsBuild = 10240;
+static constexpr DWORD kMaxSupportedWindowsBuild = 29999;
+
+static volatile LONG g_osBuildSupportState = 0; // 0 = unknown, 1 = supported, -1 = unsupported
+static volatile LONG g_loggedUnsupportedOs = 0;
+static volatile LONG g_bridgeFaulted = 0;       // 0 = healthy, 1 = circuit-breaker tripped by SEH fault
+
 using DllGetClassObjectFn = HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, LPVOID*);
 using DllCanUnloadNowFn = HRESULT(STDAPICALLTYPE*)();
+using RtlGetVersionFn = LONG(WINAPI*)(POSVERSIONINFOW);
+
+static bool IsSupportedWindowsBuildForBridge() {
+    LONG state = InterlockedCompareExchange(&g_osBuildSupportState, 0, 0);
+    if (state != 0) return state > 0;
+
+    bool supported = false;
+    HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
+    if (hNtdll) {
+        auto rtlGetVersion = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(hNtdll, "RtlGetVersion"));
+        if (rtlGetVersion) {
+            OSVERSIONINFOW osvi = {};
+            osvi.dwOSVersionInfoSize = sizeof(osvi);
+            if (rtlGetVersion(&osvi) == 0 /* STATUS_SUCCESS */) {
+                supported = (osvi.dwMajorVersion == 10 &&
+                             osvi.dwMinorVersion == 0 &&
+                             osvi.dwBuildNumber >= kMinSupportedWindowsBuild &&
+                             osvi.dwBuildNumber <= kMaxSupportedWindowsBuild);
+            }
+        }
+    }
+
+    InterlockedCompareExchange(&g_osBuildSupportState, supported ? 1 : -1, 0);
+    return supported;
+}
+
+static bool IsBridgeFaulted() {
+    return InterlockedCompareExchange(&g_bridgeFaulted, 0, 0) != 0;
+}
+
+static LONG BridgeSehFilter(DWORD exceptionCode) {
+    // Never swallow stack overflow (guard page is already gone without _resetstkoflw).
+    if (exceptionCode == EXCEPTION_STACK_OVERFLOW) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
 
 static HMODULE GetRealExplorerFrame() {
     AcquireSRWLockShared(&g_realFrameLock);
@@ -47,13 +94,16 @@ static HMODULE GetRealExplorerFrame() {
 
     AcquireSRWLockExclusive(&g_realFrameLock);
     if (!g_realExplorerFrame) {
-        wchar_t sysDir[MAX_PATH] = {};
-        UINT len = GetSystemDirectoryW(sysDir, MAX_PATH);
-        if (len > 0 && len < MAX_PATH - 32) {
-            std::wstring fullPath(sysDir, len);
-            if (fullPath.back() != L'\\') fullPath.push_back(L'\\');
-            fullPath += L"explorerframe.dll";
-            g_realExplorerFrame = LoadLibraryExW(fullPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        try {
+            wchar_t sysDir[MAX_PATH] = {};
+            UINT len = GetSystemDirectoryW(sysDir, MAX_PATH);
+            if (len > 0 && len < MAX_PATH - 32) {
+                std::wstring fullPath(sysDir, len);
+                if (fullPath.back() != L'\\') fullPath.push_back(L'\\');
+                fullPath += L"explorerframe.dll";
+                g_realExplorerFrame = LoadLibraryExW(fullPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+            }
+        } catch (...) {
         }
     }
     mod = g_realExplorerFrame;
@@ -150,30 +200,40 @@ static bool PathsEqual(const std::wstring& a, const std::wstring& b) {
 }
 
 static void WriteDiagnosticEvent(const char* eventName) {
-    wchar_t localAppData[MAX_PATH] = {};
-    if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) == 0) return;
+    if (!eventName) return;
+    try {
+        wchar_t localAppData[MAX_PATH] = {};
+        if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) == 0) return;
 
-    std::wstring logDir(localAppData);
-    if (!logDir.empty() && logDir.back() != L'\\') logDir.push_back(L'\\');
-    logDir += L"LeafTab\\logs";
-    CreateDirectoryW((std::wstring(localAppData) + L"\\LeafTab").c_str(), nullptr);
-    CreateDirectoryW(logDir.c_str(), nullptr);
+        std::wstring logDir(localAppData);
+        if (!logDir.empty() && logDir.back() != L'\\') logDir.push_back(L'\\');
+        logDir += L"LeafTab\\logs";
+        CreateDirectoryW((std::wstring(localAppData) + L"\\LeafTab").c_str(), nullptr);
+        CreateDirectoryW(logDir.c_str(), nullptr);
 
-    std::wstring logPath = logDir + L"\\diagnostic.log";
-    HANDLE hFile = CreateFileW(logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (hFile == INVALID_HANDLE_VALUE) return;
+        std::wstring logPath = logDir + L"\\diagnostic.log";
+        HANDLE hFile = CreateFileW(logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) return;
 
-    SYSTEMTIME st = {};
-    GetSystemTime(&st);
-    char line[256] = {};
-    int n = std::snprintf(line, sizeof(line), "%04u-%02u-%02uT%02u:%02u:%02u.%03u0000Z %s  \r\n",
-        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, eventName);
-    if (n > 0) {
-        DWORD written = 0;
-        WriteFile(hFile, line, static_cast<DWORD>(n), &written, nullptr);
+        SYSTEMTIME st = {};
+        GetSystemTime(&st);
+        char line[256] = {};
+        int n = std::snprintf(line, sizeof(line), "%04u-%02u-%02uT%02u:%02u:%02u.%03u0000Z %s  \r\n",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, eventName);
+        if (n > 0) {
+            DWORD written = 0;
+            WriteFile(hFile, line, static_cast<DWORD>(n), &written, nullptr);
+        }
+        CloseHandle(hFile);
+    } catch (...) {
     }
-    CloseHandle(hFile);
+}
+
+static void MarkBridgeFaulted(const char* eventName) {
+    if (InterlockedExchange(&g_bridgeFaulted, 1) == 0 && eventName) {
+        WriteDiagnosticEvent(eventName);
+    }
 }
 
 static bool ReadRegistryString(HKEY root, const wchar_t* subKey, const wchar_t* valueName, std::wstring& out) {
@@ -265,11 +325,41 @@ static bool IsSystemAppletParsingName(const std::wstring& parsing) {
     return false;
 }
 
+// Plain-POD SEH wrapper (no local C++ objects with destructors; /EHsc safe).
+static HRESULT SafeSHGetNameFromIDList(
+    PCIDLIST_ABSOLUTE pidl,
+    SIGDN sigdn,
+    PWSTR* outName,
+    DWORD* outExceptionCode) {
+    if (outExceptionCode) *outExceptionCode = 0;
+    if (!pidl || !outName) return E_INVALIDARG;
+    *outName = nullptr;
+    __try {
+        // Every valid ITEMIDLIST begins with a 2-byte mkid.cb (0 for desktop root, or >= 2).
+        // Probing mkid.cb inside __try catches invalid/shifted pointers before entering shell32.
+        USHORT firstCb = pidl->mkid.cb;
+        if (firstCb == 1) {
+            return E_INVALIDARG;
+        }
+        return SHGetNameFromIDList(pidl, sigdn, outName);
+    } __except (BridgeSehFilter(GetExceptionCode())) {
+        if (outExceptionCode) *outExceptionCode = GetExceptionCode();
+        *outName = nullptr;
+        return E_UNEXPECTED;
+    }
+}
+
 static bool GetPidlDisplayName(PCIDLIST_ABSOLUTE pidl, SIGDN sigdn, std::wstring& out) {
     out.clear();
     if (!pidl) return false;
     PWSTR raw = nullptr;
-    if (FAILED(SHGetNameFromIDList(pidl, sigdn, &raw)) || !raw) return false;
+    DWORD exCode = 0;
+    HRESULT hr = SafeSHGetNameFromIDList(pidl, sigdn, &raw, &exCode);
+    if (exCode != 0) {
+        MarkBridgeFaulted("explorer-bridge-seh-pidl-fault");
+        return false;
+    }
+    if (FAILED(hr) || !raw) return false;
     out.assign(raw);
     CoTaskMemFree(raw);
     return !out.empty();
@@ -622,6 +712,108 @@ struct IExplorerLauncherInternal : public IUnknown {
         DWORD dwArg4) = 0;
 };
 
+static bool TryInterceptShowWindowNoThrow(
+    PCIDLIST_ABSOLUTE pidlTarget,
+    DWORD dwFlags,
+    int nCmdShow) {
+    try {
+        std::wstring leafTabExe;
+        if (TryResolveEnabledLeafTabExe(leafTabExe) && !IsCurrentProcessLeafTab(leafTabExe)) {
+            std::wstring folderPath;
+            std::wstring selectName;
+            if (TryBuildInterceptTarget(pidlTarget, dwFlags, nCmdShow, folderPath, selectName)) {
+                if (TryDeliverViaNamedPipe(leafTabExe, folderPath, selectName)) {
+                    WriteDiagnosticEvent("explorer-bridge-intercepted-pipe");
+                    return true;
+                }
+                if (TryLaunchLeafTabProcess(leafTabExe, folderPath, selectName)) {
+                    WriteDiagnosticEvent("explorer-bridge-intercepted-launch");
+                    return true;
+                }
+                WriteDiagnosticEvent("explorer-bridge-delivery-failed-passthrough");
+            }
+        }
+    } catch (...) {
+        WriteDiagnosticEvent("explorer-bridge-cpp-exception-passthrough");
+    }
+    return false;
+}
+
+// Plain-POD SEH helpers isolating undocumented IExplorerLauncher vtable/pointer boundaries
+// (zero local C++ objects with destructors so MSVC /EHsc compiles cleanly without C2712).
+static HRESULT SafeQueryInnerLauncher(
+    IUnknown* innerUnk,
+    IExplorerLauncherInternal** outLauncher,
+    DWORD* outExceptionCode) {
+    if (outExceptionCode) *outExceptionCode = 0;
+    if (!innerUnk || !outLauncher) return E_POINTER;
+    *outLauncher = nullptr;
+    __try {
+        return innerUnk->QueryInterface(IID_IExplorerLauncher_Win, reinterpret_cast<void**>(outLauncher));
+    } __except (BridgeSehFilter(GetExceptionCode())) {
+        if (outExceptionCode) *outExceptionCode = GetExceptionCode();
+        *outLauncher = nullptr;
+        return E_UNEXPECTED;
+    }
+}
+
+static bool SafeTryInterceptShowWindow(
+    PCIDLIST_ABSOLUTE pidlTarget,
+    DWORD dwFlags,
+    int nCmdShow,
+    bool* outIntercepted,
+    DWORD* outExceptionCode) {
+    if (outIntercepted) *outIntercepted = false;
+    if (outExceptionCode) *outExceptionCode = 0;
+    __try {
+        bool handled = TryInterceptShowWindowNoThrow(pidlTarget, dwFlags, nCmdShow);
+        if (outIntercepted) *outIntercepted = handled;
+        return true;
+    } __except (BridgeSehFilter(GetExceptionCode())) {
+        if (outExceptionCode) *outExceptionCode = GetExceptionCode();
+        if (outIntercepted) *outIntercepted = false;
+        return false;
+    }
+}
+
+static HRESULT SafeForwardShowWindow(
+    IExplorerLauncherInternal* innerLauncher,
+    REFCLSID clsidHost,
+    PCIDLIST_ABSOLUTE pidlTarget,
+    DWORD dwFlags,
+    void* pUnk4,
+    int nCmdShow,
+    void* pUnk6,
+    void* pUnk7,
+    void* pUnk8,
+    DWORD* outExceptionCode) {
+    if (outExceptionCode) *outExceptionCode = 0;
+    if (!innerLauncher) return E_FAIL;
+    __try {
+        return innerLauncher->ShowWindow(clsidHost, pidlTarget, dwFlags, pUnk4, nCmdShow, pUnk6, pUnk7, pUnk8);
+    } __except (BridgeSehFilter(GetExceptionCode())) {
+        if (outExceptionCode) *outExceptionCode = GetExceptionCode();
+        return E_FAIL;
+    }
+}
+
+static HRESULT SafeForwardShowWindowEx(
+    IExplorerLauncherInternal* innerLauncher,
+    void* pArg1,
+    DWORD dwArg2,
+    void* pArg3,
+    DWORD dwArg4,
+    DWORD* outExceptionCode) {
+    if (outExceptionCode) *outExceptionCode = 0;
+    if (!innerLauncher) return E_NOTIMPL;
+    __try {
+        return innerLauncher->ShowWindowEx(pArg1, dwArg2, pArg3, dwArg4);
+    } __except (BridgeSehFilter(GetExceptionCode())) {
+        if (outExceptionCode) *outExceptionCode = GetExceptionCode();
+        return E_FAIL;
+    }
+}
+
 class BridgeExplorerLauncher final : public IExplorerLauncherInternal {
 public:
     explicit BridgeExplorerLauncher(IUnknown* innerUnk)
@@ -629,7 +821,11 @@ public:
         InterlockedIncrement(&g_moduleRefCount);
         if (m_innerUnk) {
             m_innerUnk->AddRef();
-            m_innerUnk->QueryInterface(IID_IExplorerLauncher_Win, reinterpret_cast<void**>(&m_innerLauncher));
+            DWORD qiExCode = 0;
+            SafeQueryInnerLauncher(m_innerUnk, &m_innerLauncher, &qiExCode);
+            if (qiExCode != 0) {
+                MarkBridgeFaulted("explorer-bridge-seh-qi-fault");
+            }
         }
     }
 
@@ -645,13 +841,28 @@ public:
         InterlockedDecrement(&g_moduleRefCount);
     }
 
+    bool HasInnerLauncher() const {
+        return m_innerLauncher != nullptr;
+    }
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IExplorerLauncher_Win)) {
+        if (IsEqualIID(riid, IID_IUnknown)) {
             *ppv = static_cast<IExplorerLauncherInternal*>(this);
             AddRef();
             return S_OK;
+        }
+        if (IsEqualIID(riid, IID_IExplorerLauncher_Win)) {
+            if (m_innerLauncher && !IsBridgeFaulted() && IsSupportedWindowsBuildForBridge()) {
+                *ppv = static_cast<IExplorerLauncherInternal*>(this);
+                AddRef();
+                return S_OK;
+            }
+            if (m_innerUnk) {
+                return m_innerUnk->QueryInterface(riid, ppv);
+            }
+            return E_NOINTERFACE;
         }
         if (m_innerUnk) {
             return m_innerUnk->QueryInterface(riid, ppv);
@@ -678,27 +889,25 @@ public:
         void* pUnk6,
         void* pUnk7,
         void* pUnk8) override {
-        std::wstring leafTabExe;
-        if (TryResolveEnabledLeafTabExe(leafTabExe) && !IsCurrentProcessLeafTab(leafTabExe)) {
-            std::wstring folderPath;
-            std::wstring selectName;
-            if (TryBuildInterceptTarget(pidlTarget, dwFlags, nCmdShow, folderPath, selectName)) {
-                if (TryDeliverViaNamedPipe(leafTabExe, folderPath, selectName)) {
-                    WriteDiagnosticEvent("explorer-bridge-intercepted-pipe");
+        if (!IsBridgeFaulted() && IsSupportedWindowsBuildForBridge()) {
+            bool intercepted = false;
+            DWORD interceptExCode = 0;
+            if (SafeTryInterceptShowWindow(pidlTarget, dwFlags, nCmdShow, &intercepted, &interceptExCode)) {
+                if (intercepted) {
                     return S_OK;
                 }
-                if (TryLaunchLeafTabProcess(leafTabExe, folderPath, selectName)) {
-                    WriteDiagnosticEvent("explorer-bridge-intercepted-launch");
-                    return S_OK;
-                }
-                WriteDiagnosticEvent("explorer-bridge-delivery-failed-passthrough");
+            } else if (interceptExCode != 0) {
+                MarkBridgeFaulted("explorer-bridge-seh-intercept-fault");
             }
         }
 
-        if (m_innerLauncher) {
-            return m_innerLauncher->ShowWindow(clsidHost, pidlTarget, dwFlags, pUnk4, nCmdShow, pUnk6, pUnk7, pUnk8);
+        DWORD forwardExCode = 0;
+        HRESULT hr = SafeForwardShowWindow(
+            m_innerLauncher, clsidHost, pidlTarget, dwFlags, pUnk4, nCmdShow, pUnk6, pUnk7, pUnk8, &forwardExCode);
+        if (forwardExCode != 0) {
+            MarkBridgeFaulted("explorer-bridge-seh-showwindow-fault");
         }
-        return E_FAIL;
+        return hr;
     }
 
     HRESULT STDMETHODCALLTYPE ShowWindowEx(
@@ -706,10 +915,12 @@ public:
         DWORD dwArg2,
         void* pArg3,
         DWORD dwArg4) override {
-        if (m_innerLauncher) {
-            return m_innerLauncher->ShowWindowEx(pArg1, dwArg2, pArg3, dwArg4);
+        DWORD forwardExCode = 0;
+        HRESULT hr = SafeForwardShowWindowEx(m_innerLauncher, pArg1, dwArg2, pArg3, dwArg4, &forwardExCode);
+        if (forwardExCode != 0) {
+            MarkBridgeFaulted("explorer-bridge-seh-showwindowex-fault");
         }
-        return E_NOTIMPL;
+        return hr;
     }
 
 private:
@@ -764,14 +975,28 @@ public:
         if (pUnkOuter != nullptr) return CLASS_E_NOAGGREGATION;
         if (!m_innerFactory) return CLASS_E_CLASSNOTAVAILABLE;
 
+        if (!IsSupportedWindowsBuildForBridge() || IsBridgeFaulted()) {
+            return m_innerFactory->CreateInstance(pUnkOuter, riid, ppv);
+        }
+
         IUnknown* innerUnk = nullptr;
         HRESULT hr = m_innerFactory->CreateInstance(nullptr, IID_IUnknown, reinterpret_cast<void**>(&innerUnk));
         if (FAILED(hr) || !innerUnk) return hr;
 
         auto* wrapper = new (std::nothrow) BridgeExplorerLauncher(innerUnk);
-        innerUnk->Release();
-        if (!wrapper) return E_OUTOFMEMORY;
+        if (!wrapper) {
+            innerUnk->Release();
+            return E_OUTOFMEMORY;
+        }
 
+        if (!wrapper->HasInnerLauncher() || IsBridgeFaulted()) {
+            wrapper->Release();
+            hr = innerUnk->QueryInterface(riid, ppv);
+            innerUnk->Release();
+            return hr;
+        }
+
+        innerUnk->Release();
         hr = wrapper->QueryInterface(riid, ppv);
         wrapper->Release();
         return hr;
@@ -795,6 +1020,17 @@ extern "C" HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID rclsid, REFIID riid
     *ppv = nullptr;
 
     if (!IsEqualCLSID(rclsid, CLSID_ExplorerLauncher_Win)) {
+        return CallRealDllGetClassObject(rclsid, riid, ppv);
+    }
+
+    if (!IsSupportedWindowsBuildForBridge()) {
+        if (InterlockedExchange(&g_loggedUnsupportedOs, 1) == 0) {
+            WriteDiagnosticEvent("explorer-bridge-unsupported-os-passthrough");
+        }
+        return CallRealDllGetClassObject(rclsid, riid, ppv);
+    }
+
+    if (IsBridgeFaulted()) {
         return CallRealDllGetClassObject(rclsid, riid, ppv);
     }
 

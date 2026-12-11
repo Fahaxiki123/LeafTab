@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -364,6 +365,7 @@ namespace LeafTab.RegressionTests
             }));
             Test("Address completion awaits new suggestions and never applies a stale folder", () => RunWindowTask(async () =>
             {
+                EnsureFocusTestApplication();
                 var win = new MainWindow(true, true);
                 try
                 {
@@ -429,6 +431,250 @@ namespace LeafTab.RegressionTests
                     Check(column.Width.Value == (width == 720 ? 390 : 600));
                 }
                 Check(win.PreviewPaneWidthDip == 600);
+            }));
+            Test("HTML preview builds a safe summary card with entities, malformed guards, and on-demand source toggle", () =>
+            {
+                string folder = MakeDirectory("preview-html-summary");
+                string htmlPath = Path.Combine(folder, "landing.html");
+                string longMinifiedLine = "<div data-payload=\"" + new string('x', 2000) + "\">ok</div>";
+                string htmlDoc =
+                    "<!DOCTYPE html>\n" +
+                    "<html><head>\n" +
+                    "<!-- <title>Commented Title</title> <meta name=\"description\" content=\"Commented Desc\"> -->\n" +
+                    "<script>var fake = '<title>Script Title</title><meta name=\"description\" content=\"Script Desc\">';</script>\n" +
+                    "<style>/* <title>Style Title</title> */</style>\n" +
+                    "<title>  LeafTab &mdash; <b>Fast</b> &amp; Safe &lt;Explorer&gt; &#x4E2D;&#x6587;  </title>\n" +
+                    "<meta content='A > B &quot;tabbed&quot; &amp; <i>clean</i> preview!' name=description />\n" +
+                    "</head><body>\n" +
+                    longMinifiedLine + "\n" +
+                    "</body></html>";
+                File.WriteAllText(htmlPath, htmlDoc, new UTF8Encoding(false));
+
+                FilePreviewData data = FilePreviewService.LoadPreviewAsync(htmlPath, "landing.html", false, "HTML 文档", CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                Check(data.Kind == FilePreviewKind.HtmlSummary, $"Expected HtmlSummary, got {data.Kind}");
+                Check(data.CanOpenWithDefaultApp && data.OpenDefaultActionLabel == "在浏览器中打开");
+                Check(data.HtmlPageTitle == "LeafTab — Fast & Safe <Explorer> 中文", $"Unexpected title: '{data.HtmlPageTitle}'");
+                Check(data.HtmlMetaDescription == "A > B \"tabbed\" & clean preview!", $"Unexpected desc: '{data.HtmlMetaDescription}'");
+                Check(data.MetadataRows.Any(r => r.Label == "网页标题" && r.Value == data.HtmlPageTitle));
+                Check(data.MetadataRows.Any(r => r.Label == "简介" && r.Value == data.HtmlMetaDescription));
+                Check(data.MetadataRows.Any(r => r.Label == "大小"));
+                Check(data.MetadataRows.Any(r => r.Label == "修改时间"));
+                Check(data.MetadataRows.Any(r => r.Label == "路径" && r.Value == htmlPath));
+                Check(data.HasLongLineTruncation, "Expected minified HTML body line to be capped for safe source preview.");
+                foreach (string line in data.FullDisplayText.Split('\n'))
+                {
+                    Check(line.Length <= FilePreviewService.MaxPreviewDisplayLineLength + FilePreviewService.TruncatedSingleLineSuffix.Length,
+                        $"HTML source line exceeded safe display cap: {line.Length}");
+                }
+                Check(data.FullDisplayText.Contains(FilePreviewService.TruncatedSingleLineSuffix));
+
+                // .htm with no description, malformed unclosed <title>, and >32 KB late <title> beyond scan window
+                string htmPath = Path.Combine(folder, "late.htm");
+                string beyond32Kb = new string(' ', FilePreviewService.MaxHtmlSummaryScanBytes + 64) + "<title>TooLate</title>";
+                File.WriteAllText(htmPath, beyond32Kb, new UTF8Encoding(false));
+                FilePreviewData lateData = FilePreviewService.LoadPreviewAsync(htmPath, "late.htm", false, "HTML 文档", CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                Check(lateData.Kind == FilePreviewKind.HtmlSummary);
+                Check(string.IsNullOrEmpty(lateData.HtmlPageTitle), "Scanner must not scan past 32 KB ceiling.");
+                Check(lateData.MetadataRows.Any(r => r.Label == "网页标题" && r.Value == "（未声明标题）"));
+                Check(!lateData.MetadataRows.Any(r => r.Label == "简介"), "Missing description row should be omitted.");
+
+                // Pathological malformed input must execute in linear time without backtracking or exceptions
+                var sw = Stopwatch.StartNew();
+                HtmlSummaryMetadata pathological = FilePreviewService.ExtractHtmlSummaryMetadata(new string('<', FilePreviewService.MaxHtmlSummaryScanBytes) + "<title>Unclosed");
+                sw.Stop();
+                Check(sw.ElapsedMilliseconds < 500, $"Pathological HTML scan took {sw.ElapsedMilliseconds} ms");
+                Check(pathological.Title == string.Empty);
+
+                HtmlSummaryMetadata unclosed = FilePreviewService.ExtractHtmlSummaryMetadata("<head><title>Recovered &amp; Safe<meta name='description' content='Short'></head>");
+                Check(unclosed.Title == "Recovered & Safe", $"Unexpected unclosed title: '{unclosed.Title}'");
+                Check(unclosed.Description == "Short", $"Unexpected desc after unclosed title: '{unclosed.Description}'");
+
+                // UI rendering and on-demand source toggle verification
+                WithReviewWindow(win =>
+                {
+                    WindowField("_showPreviewPane").SetValue(win, true);
+                    WindowField("_currentPreviewData").SetValue(win, data);
+                    WindowMethod("RenderLoadedPreviewData").Invoke(win, new object?[] { data, null });
+
+                    var openBtn = (Button)win.FindName("PreviewOpenDefaultButton");
+                    var toggleBtn = (Button)win.FindName("PreviewRawToggleButton");
+                    var metaScroll = (UIElement)win.FindName("PreviewMetadataScroll");
+                    var textBox = (TextBox)win.FindName("PreviewTextBox");
+
+                    Check(metaScroll.Visibility == Visibility.Visible && textBox.Visibility == Visibility.Collapsed);
+                    Check(openBtn.Visibility == Visibility.Visible && Equals(openBtn.Content, "在浏览器中打开"));
+                    Check(toggleBtn.Visibility == Visibility.Visible && Equals(toggleBtn.Content, "源码"));
+
+                    WindowMethod("PreviewRawToggleButton_Click").Invoke(win, new object?[] { toggleBtn, new RoutedEventArgs() });
+                    Check(textBox.Visibility == Visibility.Visible && metaScroll.Visibility == Visibility.Collapsed);
+                    Check(!textBox.IsUndoEnabled, "PreviewTextBox must disable undo buffer.");
+                    Check(Equals(toggleBtn.Content, "摘要"));
+                    Check(textBox.Text == data.FullDisplayText);
+
+                    WindowMethod("PreviewRawToggleButton_Click").Invoke(win, new object?[] { toggleBtn, new RoutedEventArgs() });
+                    Check(metaScroll.Visibility == Visibility.Visible && textBox.Visibility == Visibility.Collapsed);
+                    Check(Equals(toggleBtn.Content, "源码"));
+                });
+            });
+            Test("Text preview caps minified single lines and separates fast initial slice from full 96 KB expansion", () =>
+            {
+                string folder = MakeDirectory("preview-text-fast-slice");
+
+                // 1. Single-line minified JSON (> 512 chars) with UTF-16 surrogate pair straddling the 512-char boundary
+                string minifiedPath = Path.Combine(folder, "bundle.min.json");
+                string surrogateBoundaryLine = new string('a', FilePreviewService.MaxPreviewDisplayLineLength - 1) + "\U0001F680" + new string('z', 4000);
+                File.WriteAllText(minifiedPath, surrogateBoundaryLine, new UTF8Encoding(false));
+
+                FilePreviewData minData = FilePreviewService.LoadPreviewAsync(minifiedPath, "bundle.min.json", false, "JSON 文件", CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                Check(minData.Kind == FilePreviewKind.Text);
+                Check(minData.HasLongLineTruncation && minData.TruncatedLineCount == 1);
+                Check(!minData.CanExpandTextPreview, "Single capped line has no extra lines to expand.");
+                Check(minData.InitialDisplayText == minData.FullDisplayText);
+                Check(minData.InitialDisplayText.EndsWith(FilePreviewService.TruncatedSingleLineSuffix, StringComparison.Ordinal));
+                string prefix = minData.InitialDisplayText.Substring(0, minData.InitialDisplayText.Length - FilePreviewService.TruncatedSingleLineSuffix.Length);
+                Check(prefix.Length == FilePreviewService.MaxPreviewDisplayLineLength - 1 && !char.IsHighSurrogate(prefix[prefix.Length - 1]),
+                    "Surrogate pair straddling 512-char cap must not be split into an orphan high surrogate.");
+
+                // 2. Large multi-line text (~120 KB, 500 lines x ~250 chars): fast initial slice <= 16 KB / 200 lines, full bounded at 96 KB
+                string largeLogPath = Path.Combine(folder, "server.log");
+                var logSb = new StringBuilder();
+                for (int i = 0; i < 500; i++)
+                {
+                    logSb.Append("LINE-").Append(i.ToString("D4")).Append(':').Append('x', 240).Append('\n');
+                }
+                File.WriteAllText(largeLogPath, logSb.ToString(), new UTF8Encoding(false));
+
+                FilePreviewData largeData = FilePreviewService.LoadPreviewAsync(largeLogPath, "server.log", false, "日志文件", CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                Check(largeData.Kind == FilePreviewKind.Text);
+                Check(largeData.IsTruncated, "File > 96 KB should report IsTruncated.");
+                Check(largeData.CanExpandTextPreview, "Expected fast slice to allow expanding to full 96 KB display.");
+                Check(largeData.InitialDisplayText.Length <= FilePreviewService.InitialFastTextPreviewChars,
+                    $"Initial fast slice exceeded 16 KB char ceiling: {largeData.InitialDisplayText.Length}");
+                Check(largeData.InitialDisplayLines <= FilePreviewService.InitialFastTextPreviewLines);
+                Check(largeData.FullDisplayText.Length > largeData.InitialDisplayText.Length);
+                Check(largeData.FullDisplayText.StartsWith(largeData.InitialDisplayText, StringComparison.Ordinal));
+
+                // 3. Multi-line text hitting the 200-line ceiling before 16 KB chars
+                string manyShortLinesPath = Path.Combine(folder, "lines.txt");
+                var shortSb = new StringBuilder();
+                for (int i = 0; i < 320; i++) shortSb.Append("row-").Append(i).Append('\n');
+                File.WriteAllText(manyShortLinesPath, shortSb.ToString(), new UTF8Encoding(false));
+                FilePreviewData shortLinesData = FilePreviewService.LoadPreviewAsync(manyShortLinesPath, "lines.txt", false, "文本文档", CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                Check(shortLinesData.CanExpandTextPreview);
+                Check(shortLinesData.InitialDisplayLines == FilePreviewService.InitialFastTextPreviewLines);
+                Check(shortLinesData.TotalDisplayLines == 320);
+                Check(!shortLinesData.IsTruncated);
+
+                // 4. UI toggle switches PreviewTextBox between fast initial slice and full 96 KB safe preview
+                WithReviewWindow(win =>
+                {
+                    WindowField("_showPreviewPane").SetValue(win, true);
+                    WindowField("_currentPreviewData").SetValue(win, largeData);
+                    WindowMethod("RenderLoadedPreviewData").Invoke(win, new object?[] { largeData, null });
+
+                    var textBox = (TextBox)win.FindName("PreviewTextBox");
+                    var toggleBtn = (Button)win.FindName("PreviewRawToggleButton");
+                    Check(!textBox.IsUndoEnabled);
+                    Check(textBox.Text == largeData.InitialDisplayText);
+                    Check(toggleBtn.Visibility == Visibility.Visible && Equals(toggleBtn.Content, "完整预览"));
+
+                    WindowMethod("PreviewRawToggleButton_Click").Invoke(win, new object?[] { toggleBtn, new RoutedEventArgs() });
+                    Check(textBox.Text == largeData.FullDisplayText);
+                    Check(Equals(toggleBtn.Content, "精简预览"));
+
+                    WindowMethod("PreviewRawToggleButton_Click").Invoke(win, new object?[] { toggleBtn, new RoutedEventArgs() });
+                    Check(textBox.Text == largeData.InitialDisplayText);
+                    Check(Equals(toggleBtn.Content, "完整预览"));
+                });
+            });
+            Test("Preview LRU cache enforces 12-entry LRU eviction, kind isolation, and invalidation on mtime or size change", () => RunWindowTask(async () =>
+            {
+                // 1. Direct LRU capacity, promotion, and Kind-key isolation checks
+                var lru = new PreviewLruCache(12);
+                var keys = new FilePreviewCacheKey[13];
+                for (int i = 0; i < 12; i++)
+                {
+                    keys[i] = new FilePreviewCacheKey($@"C:\fixture\f{i}.txt", 1000 + i, 100 + i, FilePreviewKind.Text);
+                    lru.Put(keys[i], new FilePreviewData { Kind = FilePreviewKind.Text, Title = $"f{i}" });
+                }
+                Check(lru.Count == 12);
+                // Touch oldest entry (0) so entry 1 becomes least recently used
+                Check(lru.TryGet(keys[0], out FilePreviewData? touched) && touched?.Title == "f0");
+                keys[12] = new FilePreviewCacheKey(@"C:\fixture\f12.txt", 2000, 200, FilePreviewKind.Text);
+                lru.Put(keys[12], new FilePreviewData { Kind = FilePreviewKind.Text, Title = "f12" });
+                Check(lru.Count == 12);
+                Check(lru.TryGet(keys[0], out _), "Recently touched entry 0 should survive LRU eviction.");
+                Check(!lru.TryGet(keys[1], out _), "Least recently used entry 1 should be evicted.");
+                Check(lru.TryGet(keys[12], out _));
+
+                var sameStampOtherKind = new FilePreviewCacheKey(@"C:\fixture\f12.txt", 2000, 200, FilePreviewKind.HtmlSummary);
+                Check(!lru.TryGet(sameStampOtherKind, out _), "Cache key must distinguish FilePreviewKind.");
+
+                // 2. End-to-end MainWindow cache hit & invalidation on LastWriteTimeUtc and Length changes
+                string folder = MakeDirectory("preview-lru-invalidation");
+                string file = Path.Combine(folder, "memo.txt");
+                File.WriteAllText(file, "version-1", new UTF8Encoding(false));
+                DateTime baseUtc = new DateTime(2025, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+                File.SetLastWriteTimeUtc(file, baseUtc);
+
+                EnsureFocusTestApplication();
+                var win = new MainWindow(true, true);
+                try
+                {
+                    int loads = 0;
+                    Task<FilePreviewData> SpyLoader(CancellationToken token)
+                    {
+                        loads++;
+                        return FilePreviewService.LoadPreviewAsync(file, "memo.txt", false, "文本文档", token);
+                    }
+
+                    FilePreviewData first = await win.LoadPreviewWithCacheAsync(file, "memo.txt", false, SpyLoader, CancellationToken.None);
+                    Check(loads == 1 && first.TextContent == "version-1");
+
+                    FilePreviewData second = await win.LoadPreviewWithCacheAsync(file, "memo.txt", false, SpyLoader, CancellationToken.None);
+                    Check(loads == 1 && ReferenceEquals(first, second), "Unchanged file should hit preview LRU cache without invoking loader.");
+
+                    // Mutate LastWriteTimeUtc ONLY (same exact byte length) -> must invalidate & reload
+                    File.WriteAllText(file, "version-2", new UTF8Encoding(false));
+                    File.SetLastWriteTimeUtc(file, baseUtc.AddSeconds(10));
+                    FilePreviewData afterMtime = await win.LoadPreviewWithCacheAsync(file, "memo.txt", false, SpyLoader, CancellationToken.None);
+                    Check(loads == 2 && afterMtime.TextContent == "version-2", "Changing LastWriteTimeUtc must invalidate preview cache.");
+
+                    // Mutate Length ONLY (pin LastWriteTimeUtc back to the same timestamp) -> must invalidate & reload
+                    File.WriteAllText(file, "version-3-longer-payload", new UTF8Encoding(false));
+                    File.SetLastWriteTimeUtc(file, baseUtc.AddSeconds(10));
+                    FilePreviewData afterLength = await win.LoadPreviewWithCacheAsync(file, "memo.txt", false, SpyLoader, CancellationToken.None);
+                    Check(loads == 3 && afterLength.TextContent == "version-3-longer-payload", "Changing file Length must invalidate preview cache.");
+
+                    // Anti-flicker grace period: switching selection keeps prior preview visual visible (no instant empty flash)
+                    string secondFile = Path.Combine(folder, "second.txt");
+                    File.WriteAllText(secondFile, "second-body", new UTF8Encoding(false));
+                    WindowField("_showPreviewPane").SetValue(win, true);
+                    WindowField("_currentPreviewData").SetValue(win, afterLength);
+                    WindowMethod("RenderLoadedPreviewData").Invoke(win, new object?[] { afterLength, null });
+                    var textBox = (TextBox)win.FindName("PreviewTextBox");
+                    var emptyPanel = (UIElement)win.FindName("PreviewEmptyPanel");
+                    Check(textBox.Visibility == Visibility.Visible && emptyPanel.Visibility == Visibility.Collapsed);
+
+                    WindowMethod("RefreshPreviewPaneForSelection").Invoke(win, new object[]
+                    {
+                        new SelectionStatusInfo(2, 1, 11, true), (secondFile, "second.txt", false)
+                    });
+                    // Immediately during grace period: stale data revoked, but previous body stays visible without flashing empty
+                    Check(WindowField("_currentPreviewData").GetValue(win) == null);
+                    Check(textBox.Visibility == Visibility.Visible && emptyPanel.Visibility == Visibility.Collapsed,
+                        "Anti-flicker grace period should keep prior preview visible instead of flashing empty immediately.");
+
+                    FieldInfo currentField = WindowField("_currentPreviewData");
+                    for (int wait = 0; wait < 200 && currentField.GetValue(win) == null; wait++) await Task.Delay(10);
+                    Check(currentField.GetValue(win) is FilePreviewData switched && switched.FilePath == secondFile && textBox.Text == "second-body");
+                }
+                finally { win.PrepareForForceExit(); win.Close(); }
             }));
         }
 

@@ -34,10 +34,18 @@ namespace LeafTab.Views
         private const int MaxRecentFolders = 15;
 
         private static readonly CubicEase s_cubicOutEase = CreateFrozenCubicOutEase();
+        private static readonly QuinticEase s_quinticOutEase = CreateFrozenQuinticOutEase();
 
         private static CubicEase CreateFrozenCubicOutEase()
         {
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            ease.Freeze();
+            return ease;
+        }
+
+        private static QuinticEase CreateFrozenQuinticOutEase()
+        {
+            var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
             ease.Freeze();
             return ease;
         }
@@ -47,6 +55,8 @@ namespace LeafTab.Views
         private readonly AppConfigStore? _sharedStore;
         private readonly Stack<ClosedTabSnapshot> _closedTabs = new Stack<ClosedTabSnapshot>();
         private readonly HashSet<ExplorerTabItem> _movingTabs = new HashSet<ExplorerTabItem>();
+        private readonly HashSet<ExplorerTabItem> _closingTabs = new HashSet<ExplorerTabItem>();
+        private readonly HashSet<ExplorerTabItem> _pendingDisposeTabs = new HashSet<ExplorerTabItem>();
         private readonly List<string> _recentFolders;
 
         private ExplorerTabItem? _selectedTab;
@@ -72,7 +82,12 @@ namespace LeafTab.Views
         // Debounced background session auto-save timer (protects open tabs & bookmarks against unexpected exit)
 
 
-        // Lightweight periodic UI/selection sync timer
+        // Event-driven selection sync coalescer (~16ms cooldown, leading + trailing)
+        private readonly DispatcherTimer _selectionSyncTimer;
+        private bool _selectionSyncQueued;
+        private bool _selectionSyncDirtyDuringCooldown;
+
+        // Lightweight periodic UI/selection fallback timer (1000ms for external FS / clipboard updates)
         private readonly DispatcherTimer _statusRefreshTimer;
         private DateTime _transientStatusUntilUtc = DateTime.MinValue;
 
@@ -87,6 +102,9 @@ namespace LeafTab.Views
         private ExplorerTabItem? _initialAutoFallbackTab;
         private DateTime _initialFallbackCreatedUtc = DateTime.MinValue;
         private string _lastRenderedBreadcrumbKey = string.Empty;
+        private Guid? _lastRenderedBreadcrumbTabId;
+        private int _lastRenderedBreadcrumbDepth;
+        private Guid? _suppressNextBreadcrumbSlideTabId;
         private bool _isCurrentFolderStarred;
         private bool _isGlassActive;
         private bool _showBookmarkBar;
@@ -99,9 +117,16 @@ namespace LeafTab.Views
         private int _previewRequestVersion;
         private bool _enableWarmStandby = true;
         private bool _restorePreviousTabs;
+        private string _defaultNewTabLocation = "ThisPc";
+        private bool _reuseExistingFolderTab = true;
+        private bool _enableSearchCommandBarMorph = true;
+        private int _searchInitialLimit = ExplorerBrowserHost.DefaultMaxSearchResults;
+        private bool _useTimestampPasteNaming = true;
+        private Dictionary<string, string>? _customShortcuts;
         private bool _isRestoringSavedTabs;
         private bool _forceExitProcess;
         private bool _skipSaveOnForceClose;
+        private bool _pendingBringActiveTabIntoView;
         private bool _isLoadedCompleted;
         private bool _isClosingWindow;
         private readonly ShellViewRegistration _shellViewRegistration = new ShellViewRegistration();
@@ -163,9 +188,26 @@ namespace LeafTab.Views
             };
             _searchDebounceTimer.Tick += SearchDebounceTimer_Tick;
 
+            _selectionSyncTimer = new DispatcherTimer(DispatcherPriority.Input)
+            {
+                Interval = TimeSpan.FromMilliseconds(16)
+            };
+            _selectionSyncTimer.Tick += (_, _) =>
+            {
+                _selectionSyncTimer.Stop();
+                if (_selectionSyncDirtyDuringCooldown && !_selectionSyncQueued)
+                {
+                    _selectionSyncDirtyDuringCooldown = false;
+                    if (!_isClosingWindow && _selectedTab != null)
+                    {
+                        UpdateCommandBarAndStatus(computeBytes: true);
+                    }
+                }
+            };
+
             _statusRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
             {
-                Interval = TimeSpan.FromMilliseconds(350)
+                Interval = TimeSpan.FromMilliseconds(1000)
             };
             _statusRefreshTimer.Tick += (_, _) => UpdateCommandBarAndStatus(computeBytes: true);
 
@@ -196,6 +238,16 @@ namespace LeafTab.Views
             };
             ContentSurfaceGrid.SizeChanged += (_, _) => UpdatePreviewPaneWidthForAvailableSpace();
             BrowserStackGrid.SizeChanged += (_, _) => _selectedTab?.BrowserHost.SyncBrowserRect();
+            TabsScrollViewer.ScrollChanged += (_, _) =>
+            {
+                if (_pendingBringActiveTabIntoView && !_isClosingWindow && _selectedTab != null &&
+                    TabsScrollViewer.ScrollableWidth > 0 &&
+                    TabsItemsControl.ItemContainerGenerator.ContainerFromItem(_selectedTab) is FrameworkElement activeItem)
+                {
+                    _pendingBringActiveTabIntoView = false;
+                    activeItem.BringIntoView();
+                }
+            };
             PreviewMouseDown += (_, _) => _selectedTab?.BrowserHost.SuppressNativeFocusRect();
             Activated += (_, _) =>
             {
@@ -263,6 +315,17 @@ namespace LeafTab.Views
             _previewPaneWidthDip = _config.PreviewPaneWidthDip;
             _enableWarmStandby = _config.EnableWarmStandby;
             _restorePreviousTabs = _config.RestorePreviousTabs;
+            _defaultNewTabLocation = string.IsNullOrWhiteSpace(_config.DefaultNewTabLocation) ? "ThisPc" : _config.DefaultNewTabLocation;
+            _reuseExistingFolderTab = _config.ReuseExistingFolderTab;
+            _enableSearchCommandBarMorph = _config.EnableSearchCommandBarMorph;
+            _searchInitialLimit = _config.SearchInitialLimit > 0
+                ? _config.SearchInitialLimit
+                : ExplorerBrowserHost.DefaultMaxSearchResults;
+            _previewMarkdownRawMode = _config.PreviewMarkdownDefaultRaw;
+            _useTimestampPasteNaming = _config.UseTimestampPasteNaming;
+            _customShortcuts = _config.CustomShortcuts != null
+                ? new Dictionary<string, string>(_config.CustomShortcuts, StringComparer.OrdinalIgnoreCase)
+                : null;
 
             BookmarkBarBorder.Visibility = _showBookmarkBar ? Visibility.Visible : Visibility.Collapsed;
             CommandBarSurface.BorderThickness = _showBookmarkBar ? new Thickness(0) : new Thickness(0, 0, 0, 1);
@@ -330,6 +393,8 @@ namespace LeafTab.Views
                         {
                             foreach (ExplorerTabItem t in w.Tabs)
                             {
+                                if (w._closingTabs.Contains(t))
+                                    continue;
                                 otherTabs.Add((t, ReferenceEquals(w, survivingActive) && ReferenceEquals(t, w.SelectedTab)));
                             }
                         }
@@ -364,6 +429,8 @@ namespace LeafTab.Views
                         {
                             foreach (ExplorerTabItem t in w.Tabs)
                             {
+                                if (w._closingTabs.Contains(t))
+                                    continue;
                                 allTabs.Add((t, ReferenceEquals(w, activeWin) && ReferenceEquals(t, w.SelectedTab)));
                             }
                         }
@@ -395,6 +462,8 @@ namespace LeafTab.Views
             for (int i = 0; i < _tabs.Count; i++)
             {
                 ExplorerTabItem tab = _tabs[i];
+                if (_closingTabs.Contains(tab))
+                    continue;
                 SavedTabConfigItem exported = tab.ExportSavedConfig();
                 if (!string.IsNullOrWhiteSpace(exported.CurrentPath))
                 {
@@ -472,6 +541,8 @@ namespace LeafTab.Views
                 {
                     foreach (ExplorerTabItem tab in w.Tabs)
                     {
+                        if (w._closingTabs.Contains(tab))
+                            continue;
                         SavedTabConfigItem exported = tab.ExportSavedConfig();
                         if (!string.IsNullOrWhiteSpace(exported.CurrentPath))
                         {
@@ -529,6 +600,19 @@ namespace LeafTab.Views
             var cfg = _sharedStore.Settings;
             _enableWarmStandby = cfg.EnableWarmStandby;
             _restorePreviousTabs = cfg.RestorePreviousTabs;
+            _defaultNewTabLocation = string.IsNullOrWhiteSpace(cfg.DefaultNewTabLocation) ? "ThisPc" : cfg.DefaultNewTabLocation;
+            _reuseExistingFolderTab = cfg.ReuseExistingFolderTab;
+            bool morphChanged = _enableSearchCommandBarMorph != cfg.EnableSearchCommandBarMorph;
+            _enableSearchCommandBarMorph = cfg.EnableSearchCommandBarMorph;
+            _searchInitialLimit = cfg.SearchInitialLimit > 0
+                ? cfg.SearchInitialLimit
+                : ExplorerBrowserHost.DefaultMaxSearchResults;
+            bool mdRawChanged = _previewMarkdownRawMode != cfg.PreviewMarkdownDefaultRaw;
+            _previewMarkdownRawMode = cfg.PreviewMarkdownDefaultRaw;
+            _useTimestampPasteNaming = cfg.UseTimestampPasteNaming;
+            _customShortcuts = cfg.CustomShortcuts != null
+                ? new Dictionary<string, string>(cfg.CustomShortcuts, StringComparer.OrdinalIgnoreCase)
+                : null;
             bool widthChanged = Math.Abs(_previewPaneWidthDip - cfg.PreviewPaneWidthDip) >= 1.0;
             if (widthChanged)
             {
@@ -541,6 +625,11 @@ namespace LeafTab.Views
                 CommandBarSurface.BorderThickness = _showBookmarkBar ? new Thickness(0) : new Thickness(0, 0, 0, 1);
                 SyncGlassRegion();
                 _selectedTab?.BrowserHost.SyncBrowserRect();
+                AnimateBookmarkBarRevealIfEnabled();
+            }
+            if (mdRawChanged)
+            {
+                _previewMarkdownUserOverrideRaw = null;
             }
             if (_showPreviewPane != cfg.ShowPreviewPane)
             {
@@ -552,6 +641,15 @@ namespace LeafTab.Views
             else if (widthChanged && _showPreviewPane)
             {
                 ApplyPreviewPaneLayout();
+            }
+            else if (mdRawChanged && _showPreviewPane && _currentPreviewData?.Kind == FilePreviewKind.Markdown)
+            {
+                _lastPreviewSelectionKey = string.Empty;
+                UpdateCommandBarAndStatus(computeBytes: true);
+            }
+            if (morphChanged)
+            {
+                SyncSearchFilterBarForActiveTab();
             }
             HydrateBookmarkIconsDeferred();
             UpdateBookmarkStarVisual();
@@ -959,8 +1057,8 @@ namespace LeafTab.Views
                 ExplorerTabItem targetTab;
                 try
                 {
-                    // Smart duplicate folder reuse across open windows (unless user explicitly requested a new window)
-                    if (!request.OpenInNewWindow && !isInitialLaunch && !wakingFromStandby && App.CurrentApp != null)
+                    // Smart duplicate folder reuse across open windows (unless user disabled reuse or explicitly requested a new window)
+                    if (_reuseExistingFolderTab && !request.OpenInNewWindow && !isInitialLaunch && !wakingFromStandby && App.CurrentApp != null)
                     {
                         var existing = App.CurrentApp.TryFindExistingOpenTab(pidl, skipThisPcWhenForeground: true);
                         if (existing.HasValue)
@@ -1226,12 +1324,20 @@ namespace LeafTab.Views
 
                 host.NavigationCompleted += (_, args) =>
                 {
+                    if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
+                        return;
+
                     CancelSearchForNavigation(tab);
                     tab.UpdateFromNavigation(args.FolderPidl);
                     RecordRecentFolder(tab);
+                    bool allowSlide = _suppressNextBreadcrumbSlideTabId != tab.Id;
+                    if (!allowSlide)
+                    {
+                        _suppressNextBreadcrumbSlideTabId = null;
+                    }
                     if (ReferenceEquals(tab, _selectedTab))
                     {
-                        SyncChromeWithSelectedTab(computeBytes: false);
+                        SyncChromeWithSelectedTab(computeBytes: false, allowBreadcrumbSlide: allowSlide);
                         RefreshShellViewRegistration();
                     }
                     ScheduleSessionSave();
@@ -1239,12 +1345,22 @@ namespace LeafTab.Views
 
                 host.NavigationStarting += (_, _) =>
                 {
+                    if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
+                        return;
+
                     CancelSearchForNavigation(tab);
                     if (ReferenceEquals(tab, _selectedTab)) _shellViewRegistration.Dispose();
                 };
 
                 host.NavigationFailed += (_, message) =>
                 {
+                    if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
+                        return;
+
+                    if (_suppressNextBreadcrumbSlideTabId == tab.Id)
+                    {
+                        _suppressNextBreadcrumbSlideTabId = null;
+                    }
                     tab.NotifyNavigationFailed();
                     if (ReferenceEquals(tab, _selectedTab))
                     {
@@ -1255,17 +1371,27 @@ namespace LeafTab.Views
 
                 host.FolderMiddleClicked += (_, args) =>
                 {
+                    if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
+                        return;
+
                     AddNewTab(args.TargetFolderPidl, activate: false, animateOpen: !_skipSessionPersistence);
                     SetTransientStatus("已在后台新标签页打开文件夹");
                 };
 
                 host.BlankAreaDoubleClicked += (_, _) =>
                 {
+                    if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
+                        return;
+
+                    _suppressNextBreadcrumbSlideTabId = tab.Id;
                     SetTransientStatus("已返回上一级");
                 };
 
                 host.ViewInteractionOccurred += (_, _) =>
                 {
+                    if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
+                        return;
+
                     if (ReferenceEquals(tab, _selectedTab))
                     {
                         if (AddressEditGrid.Visibility == Visibility.Visible && host.IsNativeFocusInside())
@@ -1274,16 +1400,37 @@ namespace LeafTab.Views
                     }
                 };
 
+                host.SelectionPossiblyChanged += (_, _) =>
+                {
+                    if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
+                        return;
+
+                    if (ReferenceEquals(tab, _selectedTab))
+                    {
+                        ScheduleImmediateSelectionSync();
+                    }
+                };
+
                 host.SearchStateChanged += (_, _) =>
                 {
+                    if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
+                        return;
+
+                    if (_suppressNextBreadcrumbSlideTabId == tab.Id)
+                    {
+                        _suppressNextBreadcrumbSlideTabId = null;
+                    }
+
                     if (ReferenceEquals(tab, _selectedTab))
                     {
                         if (!host.IsShowingSearchResults)
                         {
                             tab.SearchQuery = string.Empty;
+                            tab.ResetSearchFilters();
                             SetSearchBoxTextSilently(string.Empty);
+                            SyncSearchFilterBarForActiveTab();
                         }
-                        RebuildBreadcrumbBar(tab);
+                        RebuildBreadcrumbBar(tab, allowSlideAnimation: false);
                         UpdateNavigationButtonsState();
                         SyncStatusTimerState();
                         UpdateCommandBarAndStatus(computeBytes: false);
@@ -1333,20 +1480,51 @@ namespace LeafTab.Views
             }
         }
 
+        private void BringActiveTabIntoViewSoon(ExplorerTabItem tab)
+        {
+            if (_isClosingWindow || !ReferenceEquals(_selectedTab, tab))
+                return;
+
+            if (TabsItemsControl.ItemContainerGenerator.ContainerFromItem(tab) is FrameworkElement existing &&
+                existing.ActualWidth > 0 &&
+                TabsScrollViewer.ScrollableWidth > 0)
+            {
+                _pendingBringActiveTabIntoView = false;
+                existing.BringIntoView();
+                return;
+            }
+
+            _pendingBringActiveTabIntoView = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+            {
+                if (_isClosingWindow || !ReferenceEquals(_selectedTab, tab))
+                    return;
+
+                if (TabsItemsControl.ItemContainerGenerator.ContainerFromItem(tab) is FrameworkElement item)
+                {
+                    _pendingBringActiveTabIntoView = false;
+                    item.BringIntoView();
+                }
+            }));
+        }
+
         private void AnimateNewTabOpen(ExplorerTabItem tab)
         {
+            if (_skipSessionPersistence || _isClosingWindow || !TabDragWin32Helper.AreClientAreaAnimationsEnabled())
+                return;
+
             TabsItemsControl.UpdateLayout();
             if (TabsItemsControl.ItemContainerGenerator.ContainerFromItem(tab) is UIElement container)
             {
                 AdaptiveTabStripPanel.SetOpenProgress(container, 1.0);
                 container.Opacity = 1.0;
 
-                var expandAnim = new DoubleAnimation(0.22, 1.0, TimeSpan.FromMilliseconds(165))
+                var expandAnim = new DoubleAnimation(0.15, 1.0, TimeSpan.FromMilliseconds(210))
                 {
                     EasingFunction = s_cubicOutEase,
                     FillBehavior = FillBehavior.Stop
                 };
-                var fadeAnim = new DoubleAnimation(0.15, 1.0, TimeSpan.FromMilliseconds(140))
+                var fadeAnim = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(210))
                 {
                     EasingFunction = s_cubicOutEase,
                     FillBehavior = FillBehavior.Stop
@@ -1359,7 +1537,7 @@ namespace LeafTab.Views
 
         public void ActivateTab(ExplorerTabItem tab, bool focusNativeView = true)
         {
-            if (_isClosingWindow || !_tabs.Contains(tab))
+            if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
                 return;
 
             if (!BrowserStackGrid.Children.Contains(tab.BrowserHost))
@@ -1369,31 +1547,50 @@ namespace LeafTab.Views
 
             if (!ReferenceEquals(_selectedTab, tab)) _selectedTab?.BrowserHost.CancelPendingWpfEditorFocus();
             _selectedTab = tab;
-            RefreshShellViewRegistration();
             EnsureActiveTabVisible();
+            BringActiveTabIntoViewSoon(tab);
+
+            // Always show & sync the newly active tab FIRST (on top of sibling Z-order)
+            // before hiding previously active tab(s), eliminating the 1-frame white flash.
+            tab.IsSelected = true;
+            tab.BrowserHost.Visibility = Visibility.Visible;
+            if (tab.BrowserHost.Handle != IntPtr.Zero)
+            {
+                NativeMethods.SetWindowPos(
+                    tab.BrowserHost.Handle,
+                    NativeMethods.HWND_TOP,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+                NativeMethods.ShowWindow(tab.BrowserHost.Handle, NativeMethods.SW_SHOW);
+                tab.BrowserHost.SyncBrowserRect();
+            }
 
             foreach (ExplorerTabItem item in _tabs)
             {
-                bool active = ReferenceEquals(item, tab);
-                item.IsSelected = active;
-                item.BrowserHost.Visibility = active ? Visibility.Visible : Visibility.Hidden;
+                if (ReferenceEquals(item, tab))
+                    continue;
 
+                item.IsSelected = false;
                 if (item.BrowserHost.Handle != IntPtr.Zero)
                 {
-                    NativeMethods.ShowWindow(
-                        item.BrowserHost.Handle,
-                        active ? NativeMethods.SW_SHOW : NativeMethods.SW_HIDE);
-
-                    if (active)
-                    {
-                        item.BrowserHost.SyncBrowserRect();
-                    }
+                    NativeMethods.ShowWindow(item.BrowserHost.Handle, NativeMethods.SW_HIDE);
                 }
+                item.BrowserHost.Visibility = Visibility.Hidden;
             }
 
+            // Defer cross-process IShellWindows COM IPC by one frame so tab clicks never stall UI paint.
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (!_isClosingWindow && ReferenceEquals(_selectedTab, tab))
+                {
+                    RefreshShellViewRegistration();
+                }
+            }));
+
             ExitAddressEditMode();
-            SyncChromeWithSelectedTab(computeBytes: false);
+            SyncChromeWithSelectedTab(computeBytes: false, allowBreadcrumbSlide: false);
             SetSearchBoxTextSilently(tab.SearchQuery);
+            SyncSearchFilterBarForActiveTab();
             ScheduleSessionSave();
 
             if (focusNativeView)
@@ -1406,7 +1603,7 @@ namespace LeafTab.Views
             }
         }
 
-        private void SyncChromeWithSelectedTab(bool computeBytes = false)
+        private void SyncChromeWithSelectedTab(bool computeBytes = false, bool allowBreadcrumbSlide = false)
         {
             if (_selectedTab == null)
                 return;
@@ -1420,7 +1617,7 @@ namespace LeafTab.Views
             Title = string.IsNullOrWhiteSpace(_selectedTab.Title) ? "此电脑" : _selectedTab.Title;
             SearchPlaceholderText.Text = $"在 {_selectedTab.Title} 中搜索";
 
-            RebuildBreadcrumbBar(_selectedTab);
+            RebuildBreadcrumbBar(_selectedTab, allowBreadcrumbSlide);
             UpdateBookmarkStarVisual();
             UpdateNavigationButtonsState();
             UpdateViewModeIndicator();
@@ -1455,8 +1652,76 @@ namespace LeafTab.Views
             _closedTabs.Push(tab.CreateClosedSnapshot());
         }
 
+        private int CountLiveTabs()
+        {
+            int live = 0;
+            foreach (ExplorerTabItem item in _tabs)
+            {
+                if (!_closingTabs.Contains(item))
+                    live++;
+            }
+            return live;
+        }
+
+        private ExplorerTabItem? FindNextLiveTabAfterClosing(int closingIndex, ExplorerTabItem closingTab)
+        {
+            for (int i = closingIndex + 1; i < _tabs.Count; i++)
+            {
+                ExplorerTabItem candidate = _tabs[i];
+                if (!ReferenceEquals(candidate, closingTab) && !_closingTabs.Contains(candidate))
+                    return candidate;
+            }
+
+            for (int i = closingIndex - 1; i >= 0; i--)
+            {
+                ExplorerTabItem candidate = _tabs[i];
+                if (!ReferenceEquals(candidate, closingTab) && !_closingTabs.Contains(candidate))
+                    return candidate;
+            }
+
+            return null;
+        }
+
+        private void DisposeTabDeferredOrImmediate(ExplorerTabItem tab)
+        {
+            if (_isClosingWindow || _skipSessionPersistence)
+            {
+                _pendingDisposeTabs.Remove(tab);
+                tab.Dispose();
+                return;
+            }
+
+            if (!_pendingDisposeTabs.Add(tab))
+                return;
+
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (_pendingDisposeTabs.Remove(tab))
+                {
+                    tab.Dispose();
+                }
+            }));
+        }
+
+        private void FlushPendingDisposedTabs()
+        {
+            if (_pendingDisposeTabs.Count == 0)
+                return;
+
+            ExplorerTabItem[] pending = _pendingDisposeTabs.ToArray();
+            _pendingDisposeTabs.Clear();
+            foreach (ExplorerTabItem tab in pending)
+            {
+                tab.Dispose();
+            }
+        }
+
         private void DetachAndDisposeTabFromCurrentWindow(ExplorerTabItem tab)
         {
+            if (tab == null)
+                return;
+
+            _closingTabs.Remove(tab);
             int index = _tabs.IndexOf(tab);
             if (index < 0)
                 return;
@@ -1464,38 +1729,159 @@ namespace LeafTab.Views
             ClearDragHoverState();
 
             bool wasSelected = ReferenceEquals(tab, _selectedTab);
-            if (wasSelected) _shellViewRegistration.Dispose();
-            _tabs.RemoveAt(index);
-            BrowserStackGrid.Children.Remove(tab.BrowserHost);
-            tab.Dispose();
-
-            if (wasSelected && _tabs.Count > 0)
+            ExplorerTabItem? nextTab = wasSelected ? FindNextLiveTabAfterClosing(index, tab) : null;
+            if (wasSelected)
             {
-                int nextIdx = Math.Min(index, _tabs.Count - 1);
-                ActivateTab(_tabs[nextIdx], focusNativeView: true);
+                _shellViewRegistration.Dispose();
             }
-            else
+
+            _tabs.RemoveAt(index);
+
+            // Switch to neighbor FIRST before hiding/removing the closing BrowserHost (zero white flash),
+            // then defer synchronous COM teardown to Background priority when running interactively.
+            if (wasSelected && nextTab != null)
+            {
+                ActivateTab(nextTab, focusNativeView: true);
+            }
+            else if (wasSelected)
+            {
+                _selectedTab = null;
+            }
+
+            if (tab.BrowserHost.Handle != IntPtr.Zero)
+            {
+                NativeMethods.ShowWindow(tab.BrowserHost.Handle, NativeMethods.SW_HIDE);
+            }
+            tab.BrowserHost.Visibility = Visibility.Hidden;
+            BrowserStackGrid.Children.Remove(tab.BrowserHost);
+
+            if (!wasSelected || nextTab == null)
             {
                 UpdateCommandBarAndStatus(computeBytes: false);
             }
 
+            DisposeTabDeferredOrImmediate(tab);
             ScheduleSessionSave();
         }
 
         public void CloseTab(ExplorerTabItem tab)
         {
+            if (tab == null || _closingTabs.Contains(tab))
+                return;
+
             int index = _tabs.IndexOf(tab);
             if (index < 0)
                 return;
 
-            if (_tabs.Count <= 1)
+            if (CountLiveTabs() <= 1)
             {
                 Close();
                 return;
             }
 
             PushClosedTabSnapshot(tab);
-            DetachAndDisposeTabFromCurrentWindow(tab);
+
+            FrameworkElement? container = (!_skipSessionPersistence && !_isClosingWindow && TabDragWin32Helper.AreClientAreaAnimationsEnabled())
+                ? GetTabContainer(tab)
+                : null;
+
+            if (container == null)
+            {
+                DetachAndDisposeTabFromCurrentWindow(tab);
+                return;
+            }
+
+            AnimateAndCloseTab(tab, index, container);
+        }
+
+        private void AnimateAndCloseTab(ExplorerTabItem tab, int index, FrameworkElement container)
+        {
+            _closingTabs.Add(tab);
+            if (ReferenceEquals(TabDragCoordinator.Shared.ActiveDraggedTab, tab))
+            {
+                TabDragCoordinator.Shared.CancelActiveDrag(animateFlyBack: false);
+            }
+            ClearDragHoverState();
+            container.IsHitTestVisible = false;
+
+            bool wasSelected = ReferenceEquals(tab, _selectedTab);
+            ExplorerTabItem? nextTab = wasSelected ? FindNextLiveTabAfterClosing(index, tab) : null;
+            if (wasSelected)
+            {
+                _shellViewRegistration.Dispose();
+                if (nextTab != null)
+                {
+                    ActivateTab(nextTab, focusNativeView: true);
+                }
+                else
+                {
+                    tab.IsSelected = false;
+                    _selectedTab = null;
+                }
+            }
+            else
+            {
+                tab.IsSelected = false;
+            }
+
+            if (tab.BrowserHost.Handle != IntPtr.Zero)
+            {
+                NativeMethods.ShowWindow(tab.BrowserHost.Handle, NativeMethods.SW_HIDE);
+            }
+            tab.BrowserHost.Visibility = Visibility.Hidden;
+            BrowserStackGrid.Children.Remove(tab.BrowserHost);
+
+            if (!wasSelected || nextTab == null)
+            {
+                UpdateCommandBarAndStatus(computeBytes: false);
+            }
+
+            ScheduleSessionSave();
+
+            double startProgress = AdaptiveTabStripPanel.GetOpenProgress(container);
+            if (double.IsNaN(startProgress) || startProgress <= 0.05)
+                startProgress = 1.0;
+            double startOpacity = double.IsNaN(container.Opacity) ? 1.0 : container.Opacity;
+
+            var collapseAnim = new DoubleAnimation(startProgress, 0.0, TimeSpan.FromMilliseconds(200))
+            {
+                EasingFunction = s_quinticOutEase
+            };
+            var fadeAnim = new DoubleAnimation(startOpacity, 0.0, TimeSpan.FromMilliseconds(200))
+            {
+                EasingFunction = s_quinticOutEase
+            };
+
+            bool completed = false;
+            void FinishClose()
+            {
+                if (completed)
+                    return;
+                completed = true;
+
+                container.BeginAnimation(AdaptiveTabStripPanel.OpenProgressProperty, null);
+                container.BeginAnimation(UIElement.OpacityProperty, null);
+                container.IsHitTestVisible = true;
+                AdaptiveTabStripPanel.SetOpenProgress(container, 1.0);
+                container.Opacity = 1.0;
+
+                if (_isClosingWindow || !_closingTabs.Remove(tab))
+                    return;
+
+                int currentIdx = _tabs.IndexOf(tab);
+                if (currentIdx >= 0)
+                {
+                    _tabs.RemoveAt(currentIdx);
+                }
+                BrowserStackGrid.Children.Remove(tab.BrowserHost);
+                DisposeTabDeferredOrImmediate(tab);
+                UpdateCommandBarAndStatus(computeBytes: false);
+                ScheduleSessionSave();
+            }
+
+            collapseAnim.Completed += (_, _) => FinishClose();
+            container.BeginAnimation(AdaptiveTabStripPanel.OpenProgressProperty, collapseAnim);
+            container.BeginAnimation(UIElement.OpacityProperty, fadeAnim);
         }
 
         public ExplorerTabItem? DuplicateTab(ExplorerTabItem sourceTab)
@@ -1692,26 +2078,42 @@ namespace LeafTab.Views
                 return;
 
             ClearDragHoverState();
+            var victims = new List<ExplorerTabItem>();
             bool selectedWasRemoved = false;
 
             for (int i = _tabs.Count - 1; i > pivotIdx; i--)
             {
                 ExplorerTabItem victim = _tabs[i];
+                bool alreadyClosing = _closingTabs.Remove(victim);
                 if (ReferenceEquals(victim, _selectedTab))
                 {
                     selectedWasRemoved = true;
                 }
-                PushClosedTabSnapshot(victim);
+                if (!alreadyClosing)
+                {
+                    PushClosedTabSnapshot(victim);
+                }
                 _tabs.RemoveAt(i);
-                BrowserStackGrid.Children.Remove(victim.BrowserHost);
-                victim.Dispose();
+                victims.Add(victim);
             }
 
             if (selectedWasRemoved && _tabs.Count > 0)
             {
                 ActivateTab(pivotTab, focusNativeView: true);
             }
-            else
+
+            foreach (ExplorerTabItem victim in victims)
+            {
+                if (victim.BrowserHost.Handle != IntPtr.Zero)
+                {
+                    NativeMethods.ShowWindow(victim.BrowserHost.Handle, NativeMethods.SW_HIDE);
+                }
+                victim.BrowserHost.Visibility = Visibility.Hidden;
+                BrowserStackGrid.Children.Remove(victim.BrowserHost);
+                DisposeTabDeferredOrImmediate(victim);
+            }
+
+            if (!selectedWasRemoved)
             {
                 UpdateCommandBarAndStatus(computeBytes: false);
             }
@@ -1725,6 +2127,7 @@ namespace LeafTab.Views
                 return;
 
             ClearDragHoverState();
+            var victims = new List<ExplorerTabItem>();
 
             for (int i = _tabs.Count - 1; i >= 0; i--)
             {
@@ -1732,17 +2135,33 @@ namespace LeafTab.Views
                 if (ReferenceEquals(candidate, keepTab))
                     continue;
 
-                PushClosedTabSnapshot(candidate);
+                bool alreadyClosing = _closingTabs.Remove(candidate);
+                if (!alreadyClosing)
+                {
+                    PushClosedTabSnapshot(candidate);
+                }
                 _tabs.RemoveAt(i);
-                BrowserStackGrid.Children.Remove(candidate.BrowserHost);
-                candidate.Dispose();
+                victims.Add(candidate);
             }
 
-            if (!ReferenceEquals(_selectedTab, keepTab))
+            bool switched = !ReferenceEquals(_selectedTab, keepTab);
+            if (switched)
             {
                 ActivateTab(keepTab, focusNativeView: true);
             }
-            else
+
+            foreach (ExplorerTabItem candidate in victims)
+            {
+                if (candidate.BrowserHost.Handle != IntPtr.Zero)
+                {
+                    NativeMethods.ShowWindow(candidate.BrowserHost.Handle, NativeMethods.SW_HIDE);
+                }
+                candidate.BrowserHost.Visibility = Visibility.Hidden;
+                BrowserStackGrid.Children.Remove(candidate.BrowserHost);
+                DisposeTabDeferredOrImmediate(candidate);
+            }
+
+            if (!switched)
             {
                 UpdateCommandBarAndStatus(computeBytes: false);
             }
@@ -1796,13 +2215,22 @@ namespace LeafTab.Views
 
             if (xButton == NativeMethods.XBUTTON1)
             {
+                bool wasSearch = _selectedTab.BrowserHost.IsShowingSearchResults;
                 bool moved = _selectedTab.NavigateHistoryStep(-1);
+                if (moved && !wasSearch)
+                {
+                    _suppressNextBreadcrumbSlideTabId = _selectedTab.Id;
+                }
                 UpdateNavigationButtonsState();
                 return moved;
             }
 
             if (xButton == NativeMethods.XBUTTON2)
             {
+                if (_suppressNextBreadcrumbSlideTabId == _selectedTab.Id)
+                {
+                    _suppressNextBreadcrumbSlideTabId = null;
+                }
                 bool moved = _selectedTab.NavigateHistoryStep(+1);
                 UpdateNavigationButtonsState();
                 return moved;
@@ -1891,20 +2319,29 @@ namespace LeafTab.Views
 
             int vk = (int)msg.wParam.ToInt64();
             ModifierKeys mods = Keyboard.Modifiers;
-            bool windowShortcut = (mods == ModifierKeys.Control &&
-                    (vk == 0x09 || vk == 'T' || vk == 'N' || vk == 'W' || vk == 'L' || vk == 'F' || vk == 'E' || vk == 0xC0)) ||
-                (mods == (ModifierKeys.Control | ModifierKeys.Shift) && (vk == 0x09 || vk == 'T' || vk == 0x21 || vk == 0x22));
-            if ((_selectedTab?.BrowserHost.IsNativeEditControlFocused() ?? false) &&
-                !windowShortcut)
+            string? matchedAction = ShortcutConfigService.MatchAction(mods, vk, _customShortcuts);
+            bool isNativeEditFocused = _selectedTab?.BrowserHost.IsNativeEditControlFocused() ?? false;
+            bool windowShortcut =
+                (mods == ModifierKeys.Control &&
+                    (vk == 0x09 || vk == 'T' || vk == 'N' || vk == 'W' || vk == 'L' || vk == 'E' || vk == 0xBC)) ||
+                (mods == (ModifierKeys.Control | ModifierKeys.Shift) && (vk == 0x09 || vk == 0x21 || vk == 0x22)) ||
+                matchedAction == ShortcutConfigService.ActionFocusSearch ||
+                matchedAction == ShortcutConfigService.ActionOpenTerminal ||
+                matchedAction == ShortcutConfigService.ActionReopenTab;
+
+            if (isNativeEditFocused && !windowShortcut)
             {
                 // Let the native editor receive text/editing keys; do not dispatch window
                 // navigation, refresh or creation commands against an in-progress rename.
                 handled = (mods == ModifierKeys.Alt && (vk == 0x25 || vk == 0x27 || vk == 0x26)) ||
                     (mods == ModifierKeys.None && (vk == 0x73 || vk == 0x74)) ||
-                    (mods == (ModifierKeys.Control | ModifierKeys.Shift) && (vk == 'N' || vk == 'C')) ||
+                    matchedAction == ShortcutConfigService.ActionNewFolder ||
+                    matchedAction == ShortcutConfigService.ActionCopyPath ||
+                    matchedAction == ShortcutConfigService.ActionPasteAsFile ||
                     (mods == ModifierKeys.Control && vk == 0x0D);
                 return;
             }
+
             bool inWpfTextBox = !(_selectedTab?.BrowserHost.IsNativeFocusInside() ?? false) &&
                                (AddressTextBox.IsKeyboardFocusWithin ||
                                 SearchTextBox.IsKeyboardFocusWithin ||
@@ -1917,8 +2354,67 @@ namespace LeafTab.Views
                 return;
             }
 
+            if (matchedAction != null)
+            {
+                switch (matchedAction)
+                {
+                    case ShortcutConfigService.ActionPasteAsFile:
+                        if (!inWpfTextBox && !isNativeEditFocused)
+                        {
+                            TryPasteClipboardAsFileInActiveTab();
+                            handled = true;
+                            return;
+                        }
+                        break;
+
+                    case ShortcutConfigService.ActionOpenTerminal:
+                        OpenTerminalInActiveTab();
+                        handled = true;
+                        return;
+
+                    case ShortcutConfigService.ActionNewFolder:
+                        if (!inWpfTextBox && !isNativeEditFocused)
+                        {
+                            _ = CreateNewItemInActiveTabAsync(NewItemKind.Folder);
+                            handled = true;
+                            return;
+                        }
+                        break;
+
+                    case ShortcutConfigService.ActionCopyPath:
+                        if (!inWpfTextBox && !isNativeEditFocused)
+                        {
+                            CopySelectedItemPathsToClipboard();
+                            handled = true;
+                            return;
+                        }
+                        break;
+
+                    case ShortcutConfigService.ActionFocusSearch:
+                        FocusSearchBox();
+                        handled = true;
+                        return;
+
+                    case ShortcutConfigService.ActionToggleBookmarks:
+                        ToggleBookmarkBar();
+                        handled = true;
+                        return;
+
+                    case ShortcutConfigService.ActionReopenTab:
+                        ReopenLastClosedTab();
+                        handled = true;
+                        return;
+                }
+            }
+
             if (mods == ModifierKeys.Control)
             {
+                if (vk == 0xBC) // Ctrl + , (Settings)
+                {
+                    OpenSettingsWindow();
+                    handled = true;
+                    return;
+                }
                 if (vk == 0x0D && !inWpfTextBox && _selectedTab?.BrowserHost.IsShowingSearchResults == true) // Ctrl + Enter
                 {
                     _ = OpenSelectedSearchItemLocationAsync();
@@ -1949,7 +2445,7 @@ namespace LeafTab.Views
                     handled = true;
                     return;
                 }
-                if (vk == 'F' || vk == 'E')
+                if (vk == 'E')
                 {
                     FocusSearchBox();
                     handled = true;
@@ -1958,12 +2454,6 @@ namespace LeafTab.Views
                 if (vk == 'D' && !inWpfTextBox)
                 {
                     ToggleBookmarkForCurrentFolder();
-                    handled = true;
-                    return;
-                }
-                if (vk == 0xC0) // Ctrl + ` (OEM_3)
-                {
-                    OpenTerminalInActiveTab();
                     handled = true;
                     return;
                 }
@@ -1994,30 +2484,6 @@ namespace LeafTab.Views
                     handled = true;
                     return;
                 }
-                if (vk == 'T')
-                {
-                    ReopenLastClosedTab();
-                    handled = true;
-                    return;
-                }
-                if (vk == 'B')
-                {
-                    ToggleBookmarkBar();
-                    handled = true;
-                    return;
-                }
-                if (vk == 'N' && !inWpfTextBox)
-                {
-                    _ = CreateNewItemInActiveTabAsync(NewItemKind.Folder);
-                    handled = true;
-                    return;
-                }
-                if (vk == 'C' && !inWpfTextBox)
-                {
-                    CopySelectedItemPathsToClipboard();
-                    handled = true;
-                    return;
-                }
             }
             else if (mods == ModifierKeys.Alt)
             {
@@ -2029,13 +2495,21 @@ namespace LeafTab.Views
                 }
                 if (vk == 0x25 && _selectedTab != null && !inWpfTextBox) // Alt+Left
                 {
-                    _selectedTab.NavigateHistoryStep(-1);
+                    bool wasSearch = _selectedTab.BrowserHost.IsShowingSearchResults;
+                    if (_selectedTab.NavigateHistoryStep(-1) && !wasSearch)
+                    {
+                        _suppressNextBreadcrumbSlideTabId = _selectedTab.Id;
+                    }
                     UpdateNavigationButtonsState();
                     handled = true;
                     return;
                 }
                 if (vk == 0x27 && _selectedTab != null && !inWpfTextBox) // Alt+Right
                 {
+                    if (_suppressNextBreadcrumbSlideTabId == _selectedTab.Id)
+                    {
+                        _suppressNextBreadcrumbSlideTabId = null;
+                    }
                     _selectedTab.NavigateHistoryStep(+1);
                     UpdateNavigationButtonsState();
                     handled = true;
@@ -2043,7 +2517,11 @@ namespace LeafTab.Views
                 }
                 if (vk == 0x26 && _selectedTab != null && !inWpfTextBox) // Alt+Up
                 {
-                    _selectedTab.BrowserHost.NavigateUp();
+                    bool wasSearch = _selectedTab.BrowserHost.IsShowingSearchResults;
+                    if (_selectedTab.BrowserHost.NavigateUp() && !wasSearch)
+                    {
+                        _suppressNextBreadcrumbSlideTabId = _selectedTab.Id;
+                    }
                     handled = true;
                     return;
                 }
@@ -2094,22 +2572,66 @@ namespace LeafTab.Views
 
         private void SwitchRelativeTab(int delta)
         {
-            if (_tabs.Count <= 1 || _selectedTab == null)
+            if (_selectedTab == null)
                 return;
 
-            int current = _tabs.IndexOf(_selectedTab);
-            int next = (current + delta % _tabs.Count + _tabs.Count) % _tabs.Count;
-            ActivateTab(_tabs[next], focusNativeView: true);
+            var liveTabs = new List<ExplorerTabItem>(_tabs.Count);
+            foreach (ExplorerTabItem item in _tabs)
+            {
+                if (!_closingTabs.Contains(item))
+                    liveTabs.Add(item);
+            }
+            if (liveTabs.Count <= 1)
+                return;
+
+            int current = liveTabs.IndexOf(_selectedTab);
+            if (current < 0)
+                current = 0;
+            int next = (current + delta % liveTabs.Count + liveTabs.Count) % liveTabs.Count;
+            ActivateTab(liveTabs[next], focusNativeView: true);
+        }
+
+        private IntPtr CreateDefaultNewTabPidl()
+        {
+            if (string.Equals(_defaultNewTabLocation, "Desktop", StringComparison.OrdinalIgnoreCase))
+            {
+                IntPtr desktop = PidlManager.CreateDesktopPidl();
+                if (desktop != IntPtr.Zero)
+                    return desktop;
+            }
+            else if (string.Equals(_defaultNewTabLocation, "Downloads", StringComparison.OrdinalIgnoreCase))
+            {
+                IntPtr downloads = PidlManager.CreateKnownFolderPidl(NativeMethods.FOLDERID_Downloads);
+                if (downloads != IntPtr.Zero)
+                    return downloads;
+            }
+            else if (string.Equals(_defaultNewTabLocation, "CurrentFolder", StringComparison.OrdinalIgnoreCase))
+            {
+                if (_selectedTab != null && _selectedTab.CurrentPidl != IntPtr.Zero)
+                {
+                    IntPtr cloned = PidlManager.Clone(_selectedTab.CurrentPidl);
+                    if (cloned != IntPtr.Zero)
+                        return cloned;
+                }
+            }
+
+            if (_cachedThisPcPidl != IntPtr.Zero)
+            {
+                return PidlManager.Clone(_cachedThisPcPidl);
+            }
+
+            return PidlManager.CreateThisPcPidl();
         }
 
         public ExplorerTabItem OpenNewThisPcTab()
         {
-            if (_cachedThisPcPidl != IntPtr.Zero)
+            if (string.Equals(_defaultNewTabLocation, "ThisPc", StringComparison.OrdinalIgnoreCase) &&
+                _cachedThisPcPidl != IntPtr.Zero)
             {
                 return AddNewTab(_cachedThisPcPidl, activate: true, animateOpen: !_skipSessionPersistence);
             }
 
-            IntPtr pidl = PidlManager.CreateThisPcPidl();
+            IntPtr pidl = CreateDefaultNewTabPidl();
             try
             {
                 return AddNewTab(pidl, activate: true, animateOpen: !_skipSessionPersistence);
@@ -2282,7 +2804,7 @@ namespace LeafTab.Views
             var miOpenTerminal = new MenuItem
             {
                 Header = "在此处打开终端",
-                InputGestureText = "Ctrl+`",
+                InputGestureText = ShortcutConfigService.GetEffectiveGestureText(ShortcutConfigService.ActionOpenTerminal, _customShortcuts),
                 IsEnabled = !string.IsNullOrWhiteSpace(tab.FileSystemPath)
             };
             miOpenTerminal.Click += (_, _) => OpenTerminalAtPath(tab.FileSystemPath);
@@ -2428,8 +2950,10 @@ namespace LeafTab.Views
                 VerticalOffset = 4
             };
 
+            menu.Opened += (_, _) => AnimateLiquidGlassMenuOpen(menu);
             menu.Closed += (_, _) =>
             {
+                ResetLiquidGlassMenuSurface(menu);
                 Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
                 {
                     if (!_isClosingWindow &&
@@ -2443,6 +2967,96 @@ namespace LeafTab.Views
             };
 
             return menu;
+        }
+
+        private void AnimateLiquidGlassMenuOpen(ContextMenu menu)
+        {
+            if (_skipSessionPersistence || _isClosingWindow || !TabDragWin32Helper.AreClientAreaAnimationsEnabled())
+                return;
+
+            menu.ApplyTemplate();
+            if (menu.Template?.FindName("MenuSurfaceBorder", menu) is not Border surface)
+                return;
+
+            // Template-instantiated Freezables with literal defaults may be frozen by WPF;
+            // replace with a mutable TransformGroup on the border instance before animating.
+            ScaleTransform scale;
+            TranslateTransform translate;
+            if (surface.RenderTransform is TransformGroup existingGroup &&
+                !existingGroup.IsFrozen &&
+                existingGroup.Children.Count >= 2 &&
+                existingGroup.Children[0] is ScaleTransform existingScale && !existingScale.IsFrozen &&
+                existingGroup.Children[1] is TranslateTransform existingTranslate && !existingTranslate.IsFrozen)
+            {
+                scale = existingScale;
+                translate = existingTranslate;
+            }
+            else
+            {
+                scale = new ScaleTransform(1.0, 1.0);
+                translate = new TranslateTransform(0.0, 0.0);
+                var group = new TransformGroup();
+                group.Children.Add(scale);
+                group.Children.Add(translate);
+                surface.RenderTransformOrigin = new Point(0.5, 0.0);
+                surface.RenderTransform = group;
+            }
+
+            var duration = new Duration(TimeSpan.FromMilliseconds(175));
+            var opacityAnim = new DoubleAnimation(0.0, 1.0, duration)
+            {
+                EasingFunction = s_cubicOutEase,
+                FillBehavior = FillBehavior.Stop
+            };
+            var scaleXAnim = new DoubleAnimation(0.95, 1.0, duration)
+            {
+                EasingFunction = s_cubicOutEase,
+                FillBehavior = FillBehavior.Stop
+            };
+            var scaleYAnim = new DoubleAnimation(0.95, 1.0, duration)
+            {
+                EasingFunction = s_cubicOutEase,
+                FillBehavior = FillBehavior.Stop
+            };
+            var translateYAnim = new DoubleAnimation(-6.0, 0.0, duration)
+            {
+                EasingFunction = s_cubicOutEase,
+                FillBehavior = FillBehavior.Stop
+            };
+
+            surface.Opacity = 1.0;
+            scale.ScaleX = 1.0;
+            scale.ScaleY = 1.0;
+            translate.Y = 0.0;
+
+            surface.BeginAnimation(UIElement.OpacityProperty, opacityAnim);
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, scaleXAnim);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, scaleYAnim);
+            translate.BeginAnimation(TranslateTransform.YProperty, translateYAnim);
+        }
+
+        private static void ResetLiquidGlassMenuSurface(ContextMenu menu)
+        {
+            if (menu.Template?.FindName("MenuSurfaceBorder", menu) is not Border surface)
+                return;
+
+            surface.BeginAnimation(UIElement.OpacityProperty, null);
+            surface.Opacity = 1.0;
+            if (surface.RenderTransform is TransformGroup group && !group.IsFrozen)
+            {
+                if (group.Children.Count > 0 && group.Children[0] is ScaleTransform scale && !scale.IsFrozen)
+                {
+                    scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    scale.ScaleX = 1.0;
+                    scale.ScaleY = 1.0;
+                }
+                if (group.Children.Count > 1 && group.Children[1] is TranslateTransform translate && !translate.IsFrozen)
+                {
+                    translate.BeginAnimation(TranslateTransform.YProperty, null);
+                    translate.Y = 0.0;
+                }
+            }
         }
 
         private Separator CreateLiquidGlassMenuSeparator() =>
@@ -2470,7 +3084,7 @@ namespace LeafTab.Views
             var miFolder = new MenuItem
             {
                 Header = "文件夹",
-                InputGestureText = "Ctrl+Shift+N",
+                InputGestureText = ShortcutConfigService.GetEffectiveGestureText(ShortcutConfigService.ActionNewFolder, _customShortcuts),
                 Icon = CreateMenuIcon(PidlManager.ExtractTypeSmallIcon("folder", isDirectory: true))
             };
             miFolder.Click += async (_, _) => await CreateNewItemInActiveTabAsync(NewItemKind.Folder);
@@ -2598,7 +3212,7 @@ namespace LeafTab.Views
                 return;
 
             (PROPERTYKEY curKey, int curDir) = _selectedTab.BrowserHost.GetCurrentSortState();
-            var menu = CreateLiquidGlassContextMenu(SortDropdownButton);
+            var menu = CreateLiquidGlassContextMenu(sender as UIElement ?? SortDropdownButton);
 
             void AddSortKeyItem(string title, PROPERTYKEY key)
             {
@@ -2653,7 +3267,7 @@ namespace LeafTab.Views
             ExplorerViewStyle curStyle = _selectedTab.BrowserHost.GetCurrentViewStyle();
             (bool showExt, bool showHidden) = PidlManager.GetShellVisibilityFlags();
 
-            var menu = CreateLiquidGlassContextMenu(ViewDropdownButton);
+            var menu = CreateLiquidGlassContextMenu(sender as UIElement ?? ViewDropdownButton);
 
             void AddStyleItem(string label, ExplorerViewStyle style)
             {
@@ -2707,7 +3321,7 @@ namespace LeafTab.Views
             var miBookmarkBar = new MenuItem
             {
                 Header = "书签栏",
-                InputGestureText = "Ctrl+Shift+B",
+                InputGestureText = ShortcutConfigService.GetEffectiveGestureText(ShortcutConfigService.ActionToggleBookmarks, _customShortcuts),
                 IsChecked = _showBookmarkBar
             };
             miBookmarkBar.Click += (_, _) => ToggleBookmarkBar();
@@ -2726,7 +3340,7 @@ namespace LeafTab.Views
 
         private void MoreMenuButton_Click(object sender, RoutedEventArgs e)
         {
-            var menu = CreateLiquidGlassContextMenu(MoreMenuButton);
+            var menu = CreateLiquidGlassContextMenu(sender as UIElement ?? MoreMenuButton);
 
             if (_selectedTab?.BrowserHost.IsShowingSearchResults == true)
             {
@@ -2766,7 +3380,7 @@ namespace LeafTab.Views
             var miToggleBmBar = new MenuItem
             {
                 Header = _showBookmarkBar ? "隐藏书签栏" : "显示书签栏",
-                InputGestureText = "Ctrl+Shift+B"
+                InputGestureText = ShortcutConfigService.GetEffectiveGestureText(ShortcutConfigService.ActionToggleBookmarks, _customShortcuts)
             };
             miToggleBmBar.Click += (_, _) => ToggleBookmarkBar();
             menu.Items.Add(miToggleBmBar);
@@ -2774,7 +3388,7 @@ namespace LeafTab.Views
             var miReopen = new MenuItem
             {
                 Header = "重新打开关闭的标签页",
-                InputGestureText = "Ctrl+Shift+T",
+                InputGestureText = ShortcutConfigService.GetEffectiveGestureText(ShortcutConfigService.ActionReopenTab, _customShortcuts),
                 IsEnabled = _closedTabs.Count > 0
             };
             miReopen.Click += (_, _) => ReopenLastClosedTab();
@@ -2793,7 +3407,7 @@ namespace LeafTab.Views
             var miOpenTerminal = new MenuItem
             {
                 Header = "在此处打开终端",
-                InputGestureText = "Ctrl+`",
+                InputGestureText = ShortcutConfigService.GetEffectiveGestureText(ShortcutConfigService.ActionOpenTerminal, _customShortcuts),
                 IsEnabled = _selectedTab != null && !string.IsNullOrWhiteSpace(_selectedTab.FileSystemPath)
             };
             miOpenTerminal.Click += (_, _) => OpenTerminalInActiveTab();
@@ -2827,176 +3441,13 @@ namespace LeafTab.Views
 
             menu.Items.Add(CreateLiquidGlassMenuSeparator());
 
-            bool ctxEnabled = ShellIntegrationService.IsContextMenuEnabled();
-            var miContextMenu = new MenuItem
+            var miSettings = new MenuItem
             {
-                Header = "右键菜单添加「在 LeafTab 中打开」",
-                IsChecked = ctxEnabled
+                Header = "设置…",
+                InputGestureText = "Ctrl+,"
             };
-            miContextMenu.Click += (_, _) =>
-            {
-                var res = ShellIntegrationService.SetContextMenuEnabled(!ctxEnabled);
-                SetTransientStatus(res.Message, durationMs: 3600);
-            };
-            menu.Items.Add(miContextMenu);
-
-            bool defExplorerEnabled = ShellIntegrationService.IsDefaultExplorerEnabled();
-            var miDefaultExplorer = new MenuItem
-            {
-                Header = "设为默认资源管理器（接管文件夹与 Win+E）",
-                IsChecked = defExplorerEnabled
-            };
-            miDefaultExplorer.Click += (_, _) =>
-            {
-                if (!defExplorerEnabled)
-                {
-                    string currentExe = ShellIntegrationService.GetCurrentExecutablePath();
-                    if (QuickLaunchAndInstallService.IsVolatileLaunchLocation(currentExe))
-                    {
-                        string fixedExe = QuickLaunchAndInstallService.GetRecommendedInstallExePath();
-                        MessageBoxResult choice = MessageBox.Show(
-                            this,
-                            $"检测到当前 LeafTab 正在临时或易清理目录中运行：\n{currentExe}\n\n" +
-                            "如果直接在此位置设为默认资源管理器，日后清理「下载 / 桌面 / 临时文件夹」删除该文件后，会导致系统文件夹无法打开。\n\n" +
-                            $"是否自动将 LeafTab 安装到固定目录并设为默认？（推荐）\n固定目录：{fixedExe}\n\n" +
-                            "• 点击「是」：自动复制到固定目录、创建开始菜单快捷方式并无缝切换\n" +
-                            "• 点击「否」：仍在当前位置直接注册\n" +
-                            "• 点击「取消」：暂不设置",
-                            "LeafTab 默认资源管理器安全提示",
-                            MessageBoxButton.YesNoCancel,
-                            MessageBoxImage.Question,
-                            MessageBoxResult.Yes);
-
-                        if (choice == MessageBoxResult.Cancel)
-                            return;
-
-                        if (choice == MessageBoxResult.Yes)
-                        {
-                            SaveConfigurationSnapshot();
-                            if ((_sharedStore != null && !_sharedStore.Flush()) || !AppConfigService.PrepareInstalledConfig())
-                            {
-                                SetTransientStatus("配置迁移未完成，已保留当前程序和书签，请稍后重试。", 5000);
-                                return;
-                            }
-                            if (!QuickLaunchAndInstallService.InstallToFixedLocation(
-                                    currentExe,
-                                    out string installedExe,
-                                    out string? copyErr))
-                            {
-                                MessageBox.Show(
-                                    this,
-                                    $"复制到固定目录失败：{copyErr}",
-                                    "LeafTab",
-                                    MessageBoxButton.OK,
-                                    MessageBoxImage.Warning);
-                                return;
-                            }
-
-                            if (ctxEnabled)
-                            {
-                                ShellIntegrationService.SetContextMenuEnabledForExe(true, installedExe);
-                            }
-
-                            var installRes = ShellIntegrationService.SetDefaultExplorerEnabledForExe(true, installedExe);
-                            if (!installRes.Ok)
-                            {
-                                SetTransientStatus(installRes.Message, durationMs: 4500);
-                                return;
-                            }
-
-                            SaveConfigurationSnapshot();
-                            App.CurrentApp?.HandoffToFixedInstallationAndExit(installedExe);
-                            return;
-                        }
-                    }
-                }
-
-                var res = ShellIntegrationService.SetDefaultExplorerEnabled(!defExplorerEnabled);
-                SetTransientStatus(res.Message, durationMs: 4200);
-            };
-            menu.Items.Add(miDefaultExplorer);
-
-            var miWarmStandby = new MenuItem
-            {
-                Header = "关闭窗口后保留预热视图",
-                IsChecked = _enableWarmStandby
-            };
-            miWarmStandby.Click += (_, _) =>
-            {
-                _enableWarmStandby = !_enableWarmStandby;
-                SaveConfigurationSnapshot();
-                SetTransientStatus(_enableWarmStandby
-                    ? "已开启后台预热，下次打开文件夹时复用预热视图。"
-                    : "已关闭后台预热；设为默认资源管理器时仍保留轻量接管监听，可通过「彻底退出」结束。");
-            };
-            menu.Items.Add(miWarmStandby);
-
-            var miRestoreTabs = new MenuItem
-            {
-                Header = "启动时恢复上次打开的标签页",
-                IsChecked = _restorePreviousTabs
-            };
-            miRestoreTabs.Click += (_, _) =>
-            {
-                _restorePreviousTabs = !_restorePreviousTabs;
-                SaveConfigurationSnapshot();
-                SetTransientStatus(_restorePreviousTabs
-                    ? "已开启启动时自动恢复上次打开的标签页"
-                    : "已关闭启动时恢复标签页（直接启动将打开「此电脑」）");
-            };
-            menu.Items.Add(miRestoreTabs);
-
-            menu.Items.Add(CreateLiquidGlassMenuSeparator());
-
-            var miOpenDiagLogs = new MenuItem
-            {
-                Header = "打开诊断日志目录"
-            };
-            miOpenDiagLogs.Click += async (_, _) =>
-            {
-                try
-                {
-                    Directory.CreateDirectory(DiagnosticLog.DirectoryPath);
-                    (IntPtr logPidl, _) = await PidlManager.TryParseAddressAsync(DiagnosticLog.DirectoryPath, CancellationToken.None);
-                    if (logPidl != IntPtr.Zero)
-                    {
-                        try
-                        {
-                            AddNewTab(logPidl, activate: true, animateOpen: !_skipSessionPersistence);
-                            SetTransientStatus($"已打开诊断日志目录：{DiagnosticLog.DirectoryPath}");
-                        }
-                        finally
-                        {
-                            PidlManager.Free(ref logPidl);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    SetTransientStatus($"无法打开诊断日志目录：{ex.Message}");
-                }
-            };
-            menu.Items.Add(miOpenDiagLogs);
-
-            AppReleaseInfo? availableUpdate = App.CurrentApp?.AvailableUpdate;
-            var miCheckUpdate = new MenuItem
-            {
-                Header = availableUpdate != null
-                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UpdateStrings.MenuUpdateAvailableFormat, availableUpdate.Version)
-                    : UpdateStrings.MenuCheckForUpdates
-            };
-            miCheckUpdate.Click += (_, _) => App.CurrentApp?.ShowUpdateDialog(this);
-            menu.Items.Add(miCheckUpdate);
-
-            string appVer = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.9.0";
-            var miAboutVer = new MenuItem
-            {
-                Header = $"版本 LeafTab v{appVer} (x64)",
-                IsEnabled = false
-            };
-            menu.Items.Add(miAboutVer);
-
-            menu.Items.Add(CreateLiquidGlassMenuSeparator());
+            miSettings.Click += (_, _) => OpenSettingsWindow();
+            menu.Items.Add(miSettings);
 
             var miQuitAll = new MenuItem
             {
@@ -3006,6 +3457,225 @@ namespace LeafTab.Views
             menu.Items.Add(miQuitAll);
 
             menu.IsOpen = true;
+        }
+
+        internal void OpenSettingsWindow()
+        {
+            if (_isClosingWindow)
+                return;
+
+            SettingsWindow.ShowOrActivate(
+                this,
+                _sharedStore,
+                onOpenUpdateDialog: () => App.CurrentApp?.ShowUpdateDialog(this),
+                onNavigateToFolder: path => _ = OpenFolderPathInNewTabAsync(path),
+                onRevealFile: path => _ = RevealFileInNewTabAsync(path),
+                onSetDefaultExplorer: enable => ToggleDefaultExplorerWithSafetyPrompt(enable),
+                onStatusMessage: msg => SetTransientStatus(msg, 3600));
+        }
+
+        internal (bool Ok, string Message) ToggleDefaultExplorerWithSafetyPrompt(bool enable)
+        {
+            if (enable)
+            {
+                string currentExe = ShellIntegrationService.GetCurrentExecutablePath();
+                if (QuickLaunchAndInstallService.IsVolatileLaunchLocation(currentExe))
+                {
+                    string fixedExe = QuickLaunchAndInstallService.GetRecommendedInstallExePath();
+                    MessageBoxResult choice = MessageBox.Show(
+                        this,
+                        $"检测到当前 LeafTab 正在临时或易清理目录中运行：\n{currentExe}\n\n" +
+                        "如果直接在此位置设为默认资源管理器，日后清理「下载 / 桌面 / 临时文件夹」删除该文件后，会导致系统文件夹无法打开。\n\n" +
+                        $"是否自动将 LeafTab 安装到固定目录并设为默认？（推荐）\n固定目录：{fixedExe}\n\n" +
+                        "• 点击「是」：自动复制到固定目录、创建开始菜单快捷方式并无缝切换\n" +
+                        "• 点击「否」：仍在当前位置直接注册\n" +
+                        "• 点击「取消」：暂不设置",
+                        "LeafTab 默认资源管理器安全提示",
+                        MessageBoxButton.YesNoCancel,
+                        MessageBoxImage.Question,
+                        MessageBoxResult.Yes);
+
+                    if (choice == MessageBoxResult.Cancel)
+                        return (false, "已取消默认资源管理器设置。");
+
+                    if (choice == MessageBoxResult.Yes)
+                    {
+                        SaveConfigurationSnapshot();
+                        if ((_sharedStore != null && !_sharedStore.Flush()) || !AppConfigService.PrepareInstalledConfig())
+                        {
+                            const string migrateErr = "配置迁移未完成，已保留当前程序和书签，请稍后重试。";
+                            SetTransientStatus(migrateErr, 5000);
+                            return (false, migrateErr);
+                        }
+                        if (!QuickLaunchAndInstallService.InstallToFixedLocation(
+                                currentExe,
+                                out string installedExe,
+                                out string? copyErr))
+                        {
+                            MessageBox.Show(
+                                this,
+                                $"复制到固定目录失败：{copyErr}",
+                                "LeafTab",
+                                MessageBoxButton.OK,
+                                MessageBoxImage.Warning);
+                            return (false, $"复制到固定目录失败：{copyErr}");
+                        }
+
+                        if (ShellIntegrationService.IsContextMenuEnabled())
+                        {
+                            ShellIntegrationService.SetContextMenuEnabledForExe(true, installedExe);
+                        }
+
+                        var installRes = ShellIntegrationService.SetDefaultExplorerEnabledForExe(true, installedExe);
+                        if (!installRes.Ok)
+                        {
+                            SetTransientStatus(installRes.Message, durationMs: 4500);
+                            return installRes;
+                        }
+
+                        SaveConfigurationSnapshot();
+                        App.CurrentApp?.HandoffToFixedInstallationAndExit(installedExe);
+                        return installRes;
+                    }
+                }
+            }
+
+            var res = ShellIntegrationService.SetDefaultExplorerEnabled(enable);
+            SetTransientStatus(res.Message, durationMs: 4200);
+            RefreshShellViewRegistration();
+            return res;
+        }
+
+        private async Task OpenFolderPathInNewTabAsync(string? folderPath)
+        {
+            if (_isClosingWindow || string.IsNullOrWhiteSpace(folderPath))
+                return;
+
+            try
+            {
+                string trimmed = folderPath!.Trim();
+                if (!Directory.Exists(trimmed))
+                {
+                    Directory.CreateDirectory(trimmed);
+                }
+
+                (IntPtr pidl, string? err) = await PidlManager.TryParseAddressAsync(trimmed, CancellationToken.None);
+                if (_isClosingWindow)
+                {
+                    PidlManager.Free(ref pidl);
+                    return;
+                }
+
+                if (pidl != IntPtr.Zero)
+                {
+                    try
+                    {
+                        BringWindowToFront();
+                        AddNewTab(pidl, activate: true, animateOpen: !_skipSessionPersistence);
+                        SetTransientStatus($"已打开目录：{trimmed}");
+                    }
+                    finally
+                    {
+                        PidlManager.Free(ref pidl);
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(err))
+                {
+                    SetTransientStatus(err!);
+                }
+            }
+            catch (Exception ex)
+            {
+                SetTransientStatus($"无法打开目录：{ex.Message}");
+            }
+        }
+
+        private async Task RevealFileInNewTabAsync(string? filePath)
+        {
+            if (_isClosingWindow || string.IsNullOrWhiteSpace(filePath))
+                return;
+
+            try
+            {
+                string fullPath = System.IO.Path.GetFullPath(filePath!.Trim());
+                bool isDir = Directory.Exists(fullPath);
+                string? parentDir = isDir ? fullPath : System.IO.Path.GetDirectoryName(fullPath);
+                string? fileName = isDir ? null : System.IO.Path.GetFileName(fullPath);
+
+                if (string.IsNullOrWhiteSpace(parentDir))
+                    return;
+                if (!Directory.Exists(parentDir))
+                {
+                    Directory.CreateDirectory(parentDir);
+                }
+
+                (IntPtr pidl, string? err) = await PidlManager.TryParseAddressAsync(parentDir, CancellationToken.None);
+                if (_isClosingWindow)
+                {
+                    PidlManager.Free(ref pidl);
+                    return;
+                }
+
+                if (pidl == IntPtr.Zero)
+                {
+                    if (!string.IsNullOrWhiteSpace(err))
+                        SetTransientStatus(err!);
+                    return;
+                }
+
+                ExplorerTabItem targetTab;
+                try
+                {
+                    BringWindowToFront();
+                    targetTab = AddNewTab(pidl, activate: true, animateOpen: !_skipSessionPersistence);
+                }
+                finally
+                {
+                    PidlManager.Free(ref pidl);
+                }
+
+                if (!string.IsNullOrWhiteSpace(fileName) && File.Exists(fullPath))
+                {
+                    await targetTab.BrowserHost.SelectChildItemWhenReadyAsync(fileName!);
+                    if (!_isClosingWindow && ReferenceEquals(_selectedTab, targetTab))
+                    {
+                        UpdateCommandBarAndStatus(computeBytes: true);
+                    }
+                }
+
+                SetTransientStatus($"已定位到：{fullPath}");
+            }
+            catch (Exception ex)
+            {
+                SetTransientStatus($"无法定位文件：{ex.Message}");
+            }
+        }
+
+        private void TryPasteClipboardAsFileInActiveTab()
+        {
+            if (_selectedTab == null || _isClosingWindow)
+                return;
+
+            if (_selectedTab.BrowserHost.IsShowingSearchResults ||
+                string.IsNullOrWhiteSpace(_selectedTab.FileSystemPath) ||
+                !Directory.Exists(_selectedTab.FileSystemPath))
+            {
+                SetTransientStatus("当前位置不支持粘贴剪贴板为文件。", 3000);
+                return;
+            }
+
+            (bool ok, string? createdFileName, string message) =
+                ClipboardPasteFileService.TryPasteClipboardAsFile(_selectedTab.FileSystemPath!, _useTimestampPasteNaming);
+
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                SetTransientStatus(message, 3500);
+            }
+
+            if (ok && !string.IsNullOrWhiteSpace(createdFileName))
+            {
+                _ = _selectedTab.BrowserHost.SelectCreatedFileAndBeginRenameAsync(createdFileName!);
+            }
         }
 
         private void RefreshAllTabs()
@@ -3022,7 +3692,8 @@ namespace LeafTab.Views
             _lastPreviewSelectionKey = string.Empty;
             foreach (ExplorerTabItem tab in _tabs)
             {
-                if (tab.BrowserHost.IsShowingSearchResults && !string.IsNullOrWhiteSpace(tab.SearchQuery))
+                if (tab.BrowserHost.IsShowingSearchResults &&
+                    (!string.IsNullOrWhiteSpace(tab.SearchQuery) || tab.HasActiveSearchFilters))
                 {
                     string query = tab.SearchQuery;
                     tab.BrowserHost.RefreshBrowseView();
@@ -3084,9 +3755,52 @@ namespace LeafTab.Views
             BookmarkBarBorder.Visibility = _showBookmarkBar ? Visibility.Visible : Visibility.Collapsed;
             SyncGlassRegion();
             _selectedTab?.BrowserHost.SyncBrowserRect();
+            AnimateBookmarkBarRevealIfEnabled();
             _selectedTab?.BrowserHost.FocusNativeView();
             SetTransientStatus(_showBookmarkBar ? "已显示书签栏 (Ctrl+Shift+B)" : "已隐藏书签栏 (Ctrl+Shift+B)");
             ScheduleSessionSave();
+        }
+
+        private void AnimateBookmarkBarRevealIfEnabled()
+        {
+            BookmarkBarBorder.BeginAnimation(UIElement.OpacityProperty, null);
+            if (BookmarkBarBorder.RenderTransform is TranslateTransform existing && !existing.IsFrozen)
+            {
+                existing.BeginAnimation(TranslateTransform.YProperty, null);
+                existing.Y = 0.0;
+            }
+            BookmarkBarBorder.Opacity = 1.0;
+
+            if (!_showBookmarkBar || _skipSessionPersistence || _isClosingWindow || !TabDragWin32Helper.AreClientAreaAnimationsEnabled())
+                return;
+
+            TranslateTransform translate;
+            if (BookmarkBarBorder.RenderTransform is TranslateTransform mutable && !mutable.IsFrozen)
+            {
+                translate = mutable;
+            }
+            else
+            {
+                translate = new TranslateTransform(0.0, 0.0);
+                BookmarkBarBorder.RenderTransform = translate;
+            }
+
+            var duration = new Duration(TimeSpan.FromMilliseconds(190));
+            var opacityAnim = new DoubleAnimation(0.0, 1.0, duration)
+            {
+                EasingFunction = s_cubicOutEase,
+                FillBehavior = FillBehavior.Stop
+            };
+            var slideAnim = new DoubleAnimation(-6.0, 0.0, duration)
+            {
+                EasingFunction = s_cubicOutEase,
+                FillBehavior = FillBehavior.Stop
+            };
+
+            BookmarkBarBorder.Opacity = 1.0;
+            translate.Y = 0.0;
+            BookmarkBarBorder.BeginAnimation(UIElement.OpacityProperty, opacityAnim);
+            translate.BeginAnimation(TranslateTransform.YProperty, slideAnim);
         }
 
         private BookmarkItemViewModel? FindBookmarkMatching(string path)
@@ -3164,6 +3878,7 @@ namespace LeafTab.Views
                 BookmarkBarBorder.Visibility = Visibility.Visible;
                 SyncGlassRegion();
                 _selectedTab.BrowserHost.SyncBrowserRect();
+                AnimateBookmarkBarRevealIfEnabled();
             }
 
             UpdateBookmarkStarVisual();
@@ -3294,14 +4009,44 @@ namespace LeafTab.Views
             _transientStatusUntilUtc = DateTime.UtcNow.AddMilliseconds(durationMs);
         }
 
+        private void ScheduleImmediateSelectionSync()
+        {
+            if (_isClosingWindow || _selectedTab == null)
+                return;
+
+            if (_selectionSyncTimer.IsEnabled || _selectionSyncQueued)
+            {
+                _selectionSyncDirtyDuringCooldown = true;
+                return;
+            }
+
+            _selectionSyncQueued = true;
+            _selectionSyncTimer.Start();
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                _selectionSyncQueued = false;
+                _selectionSyncDirtyDuringCooldown = false;
+                if (!_isClosingWindow && _selectedTab != null)
+                {
+                    UpdateCommandBarAndStatus(computeBytes: true);
+                }
+            }));
+        }
+
         private void UpdateCommandBarAndStatus(bool computeBytes = true)
         {
             if (_isClosingWindow || _selectedTab == null)
                 return;
 
-            if (DateTime.UtcNow >= _transientStatusUntilUtc && !string.IsNullOrEmpty(StatusTransientText.Text))
+            if (DateTime.UtcNow >= _transientStatusUntilUtc)
             {
-                StatusTransientText.Text = string.Empty;
+                string searchHint = (IsSearchFilterBarActive() && SearchTextBox.IsKeyboardFocusWithin)
+                    ? "Tab 切换类型 · Alt+1~5 直达 · Alt+T 时间 · Esc 退出"
+                    : string.Empty;
+                if (!string.Equals(StatusTransientText.Text, searchHint, StringComparison.Ordinal))
+                {
+                    StatusTransientText.Text = searchHint;
+                }
             }
 
             ExplorerBrowserHost host = _selectedTab.BrowserHost;
@@ -3324,6 +4069,7 @@ namespace LeafTab.Views
             PasteButton.IsEnabled = isRealFsFolder && CanPasteFromClipboardSafe();
             OpenItemLocationButton.Visibility = host.IsShowingSearchResults ? Visibility.Visible : Visibility.Collapsed;
             OpenItemLocationButton.IsEnabled = host.IsShowingSearchResults && sel.SelectedItems == 1;
+            SyncSearchFilterBarForActiveTab(sel);
 
             if (host.IsShowingSearchResults && host.IsSearchRunning)
             {
@@ -3437,10 +4183,14 @@ namespace LeafTab.Views
             SaveConfigurationSnapshot(isWindowClosing: true);
 
             _statusRefreshTimer.Stop();
+            _selectionSyncTimer.Stop();
+            _selectionSyncQueued = false;
+            _selectionSyncDirtyDuringCooldown = false;
             _searchDebounceTimer.Stop();
             ClearDragHoverState();
 
             CancelPendingPreviewLoad();
+            ClearPreviewCache();
             _lastPreviewSelectionKey = string.Empty;
             ClearPreviewBodyContent();
 
@@ -3450,14 +4200,21 @@ namespace LeafTab.Views
             // Hide window immediately for 0ms perceived close, then release all tab COM browsers cleanly
             Hide();
 
+            _closingTabs.Clear();
             foreach (ExplorerTabItem tab in _tabs)
             {
                 BrowserStackGrid.Children.Remove(tab.BrowserHost);
+                _pendingDisposeTabs.Remove(tab);
                 tab.Dispose();
             }
             _tabs.Clear();
+            FlushPendingDisposedTabs();
             _selectedTab = null;
             _initialAutoFallbackTab = null;
+            _lastRenderedBreadcrumbKey = string.Empty;
+            _lastRenderedBreadcrumbTabId = null;
+            _lastRenderedBreadcrumbDepth = 0;
+            _suppressNextBreadcrumbSlideTabId = null;
             _closedTabs.Clear();
 
             // Keep 1 prewarmed host ready so the next folder open completes in ~40ms
@@ -3527,6 +4284,9 @@ namespace LeafTab.Views
             _isClosingWindow = true;
             _loadedTcs.TrySetResult(false);
             _statusRefreshTimer.Stop();
+            _selectionSyncTimer.Stop();
+            _selectionSyncQueued = false;
+            _selectionSyncDirtyDuringCooldown = false;
             _searchDebounceTimer.Stop();
             ClearDragHoverState();
 
@@ -3545,11 +4305,14 @@ namespace LeafTab.Views
             DiscardPrewarmedHost();
             PidlManager.Free(ref _cachedThisPcPidl);
 
+            _closingTabs.Clear();
             foreach (ExplorerTabItem tab in _tabs)
             {
+                _pendingDisposeTabs.Remove(tab);
                 tab.Dispose();
             }
             _tabs.Clear();
+            FlushPendingDisposedTabs();
             BrowserStackGrid.Children.Clear();
         }
     }

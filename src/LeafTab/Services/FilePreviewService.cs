@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,6 +18,7 @@ namespace LeafTab.Services
         Markdown,
         Text,
         Image,
+        HtmlSummary,
         MetadataCard
     }
 
@@ -24,6 +26,273 @@ namespace LeafTab.Services
     {
         public string Label { get; set; } = string.Empty;
         public string Value { get; set; } = string.Empty;
+    }
+
+    internal readonly struct TextDisplayProjection
+    {
+        public string InitialDisplayText { get; }
+        public string FullDisplayText { get; }
+        public bool CanExpand { get; }
+        public bool HasLongLineTruncation { get; }
+        public int TruncatedLineCount { get; }
+        public int InitialDisplayLines { get; }
+        public int TotalDisplayLines { get; }
+
+        public TextDisplayProjection(
+            string initialDisplayText,
+            string fullDisplayText,
+            bool canExpand,
+            bool hasLongLineTruncation,
+            int truncatedLineCount,
+            int initialDisplayLines,
+            int totalDisplayLines)
+        {
+            InitialDisplayText = initialDisplayText;
+            FullDisplayText = fullDisplayText;
+            CanExpand = canExpand;
+            HasLongLineTruncation = hasLongLineTruncation;
+            TruncatedLineCount = truncatedLineCount;
+            InitialDisplayLines = initialDisplayLines;
+            TotalDisplayLines = totalDisplayLines;
+        }
+    }
+
+    internal readonly struct HtmlSummaryMetadata
+    {
+        public string Title { get; }
+        public string Description { get; }
+
+        public HtmlSummaryMetadata(string title, string description)
+        {
+            Title = title;
+            Description = description;
+        }
+    }
+
+    internal readonly struct FilePreviewCacheKey : IEquatable<FilePreviewCacheKey>
+    {
+        public string NormalizedPath { get; }
+        public long LastWriteTimeUtcTicks { get; }
+        public long Length { get; }
+        public FilePreviewKind Kind { get; }
+
+        public FilePreviewCacheKey(string path, long lastWriteTimeUtcTicks, long length, FilePreviewKind kind)
+        {
+            NormalizedPath = NormalizePath(path);
+            LastWriteTimeUtcTicks = lastWriteTimeUtcTicks;
+            Length = length;
+            Kind = kind;
+        }
+
+        public static string NormalizePath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return string.Empty;
+
+            string trimmed = path!.Trim();
+            try
+            {
+                return Path.GetFullPath(trimmed);
+            }
+            catch
+            {
+                return trimmed;
+            }
+        }
+
+        public bool MatchesFileStamp(string normalizedPath, long lastWriteTimeUtcTicks, long length)
+        {
+            return LastWriteTimeUtcTicks == lastWriteTimeUtcTicks &&
+                   Length == length &&
+                   StringComparer.OrdinalIgnoreCase.Equals(NormalizedPath, normalizedPath);
+        }
+
+        public bool Equals(FilePreviewCacheKey other)
+        {
+            return LastWriteTimeUtcTicks == other.LastWriteTimeUtcTicks &&
+                   Length == other.Length &&
+                   Kind == other.Kind &&
+                   StringComparer.OrdinalIgnoreCase.Equals(NormalizedPath, other.NormalizedPath);
+        }
+
+        public override bool Equals(object? obj) => obj is FilePreviewCacheKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = StringComparer.OrdinalIgnoreCase.GetHashCode(NormalizedPath ?? string.Empty);
+                hash = (hash * 397) ^ LastWriteTimeUtcTicks.GetHashCode();
+                hash = (hash * 397) ^ Length.GetHashCode();
+                hash = (hash * 397) ^ (int)Kind;
+                return hash;
+            }
+        }
+    }
+
+    internal sealed class PreviewLruCache
+    {
+        public const int DefaultCapacity = 12;
+
+        private readonly object _sync = new object();
+        private readonly int _capacity;
+        private readonly LinkedList<CacheEntry> _lruList = new LinkedList<CacheEntry>();
+        private readonly Dictionary<FilePreviewCacheKey, LinkedListNode<CacheEntry>> _map =
+            new Dictionary<FilePreviewCacheKey, LinkedListNode<CacheEntry>>();
+
+        private sealed class CacheEntry
+        {
+            public FilePreviewCacheKey Key { get; }
+            public FilePreviewData Value { get; set; }
+
+            public CacheEntry(FilePreviewCacheKey key, FilePreviewData value)
+            {
+                Key = key;
+                Value = value;
+            }
+        }
+
+        public PreviewLruCache(int capacity = DefaultCapacity)
+        {
+            _capacity = Math.Max(1, capacity);
+        }
+
+        public int Capacity => _capacity;
+
+        public int Count
+        {
+            get
+            {
+                lock (_sync)
+                    return _map.Count;
+            }
+        }
+
+        public bool TryGet(FilePreviewCacheKey key, out FilePreviewData? data)
+        {
+            lock (_sync)
+            {
+                if (_map.TryGetValue(key, out LinkedListNode<CacheEntry>? node))
+                {
+                    PromoteToFront(node);
+                    data = node.Value.Value;
+                    return true;
+                }
+            }
+
+            data = null;
+            return false;
+        }
+
+        public bool TryGetByFileStamp(string path, long lastWriteTimeUtcTicks, long length, out FilePreviewData? data)
+        {
+            string normalizedPath = FilePreviewCacheKey.NormalizePath(path);
+            if (string.IsNullOrEmpty(normalizedPath))
+            {
+                data = null;
+                return false;
+            }
+
+            lock (_sync)
+            {
+                for (LinkedListNode<CacheEntry>? node = _lruList.First; node != null; node = node.Next)
+                {
+                    if (node.Value.Key.MatchesFileStamp(normalizedPath, lastWriteTimeUtcTicks, length))
+                    {
+                        PromoteToFront(node);
+                        data = node.Value.Value;
+                        return true;
+                    }
+                }
+            }
+
+            data = null;
+            return false;
+        }
+
+        public void Put(FilePreviewCacheKey key, FilePreviewData data)
+        {
+            if (data == null || string.IsNullOrEmpty(key.NormalizedPath))
+                return;
+
+            lock (_sync)
+            {
+                if (_map.TryGetValue(key, out LinkedListNode<CacheEntry>? existing))
+                {
+                    existing.Value.Value = data;
+                    PromoteToFront(existing);
+                    return;
+                }
+
+                // Evict stale entries for the same file path whose timestamp or size has changed.
+                LinkedListNode<CacheEntry>? cursor = _lruList.First;
+                while (cursor != null)
+                {
+                    LinkedListNode<CacheEntry>? next = cursor.Next;
+                    FilePreviewCacheKey existingKey = cursor.Value.Key;
+                    if (StringComparer.OrdinalIgnoreCase.Equals(existingKey.NormalizedPath, key.NormalizedPath) &&
+                        (existingKey.LastWriteTimeUtcTicks != key.LastWriteTimeUtcTicks || existingKey.Length != key.Length))
+                    {
+                        _lruList.Remove(cursor);
+                        _map.Remove(existingKey);
+                    }
+                    cursor = next;
+                }
+
+                var newNode = new LinkedListNode<CacheEntry>(new CacheEntry(key, data));
+                _lruList.AddFirst(newNode);
+                _map[key] = newNode;
+
+                while (_lruList.Count > _capacity)
+                {
+                    LinkedListNode<CacheEntry>? tail = _lruList.Last;
+                    if (tail == null)
+                        break;
+                    _lruList.RemoveLast();
+                    _map.Remove(tail.Value.Key);
+                }
+            }
+        }
+
+        public void InvalidatePath(string? path)
+        {
+            string normalizedPath = FilePreviewCacheKey.NormalizePath(path);
+            if (string.IsNullOrEmpty(normalizedPath))
+                return;
+
+            lock (_sync)
+            {
+                LinkedListNode<CacheEntry>? cursor = _lruList.First;
+                while (cursor != null)
+                {
+                    LinkedListNode<CacheEntry>? next = cursor.Next;
+                    if (StringComparer.OrdinalIgnoreCase.Equals(cursor.Value.Key.NormalizedPath, normalizedPath))
+                    {
+                        _lruList.Remove(cursor);
+                        _map.Remove(cursor.Value.Key);
+                    }
+                    cursor = next;
+                }
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_sync)
+            {
+                _lruList.Clear();
+                _map.Clear();
+            }
+        }
+
+        private void PromoteToFront(LinkedListNode<CacheEntry> node)
+        {
+            if (!ReferenceEquals(_lruList.First, node))
+            {
+                _lruList.Remove(node);
+                _lruList.AddFirst(node);
+            }
+        }
     }
 
     internal sealed class FilePreviewData
@@ -35,23 +304,58 @@ namespace LeafTab.Services
         public ImageSource? HeaderIcon { get; set; }
         public bool IsDirectory { get; set; }
         public string TextContent { get; set; } = string.Empty;
+        public string InitialDisplayText { get; set; } = string.Empty;
+        public string FullDisplayText { get; set; } = string.Empty;
+        public bool CanExpandTextPreview { get; set; }
+        public bool HasLongLineTruncation { get; set; }
+        public int TruncatedLineCount { get; set; }
+        public int InitialDisplayLines { get; set; }
+        public int TotalDisplayLines { get; set; }
         public string EncodingName { get; set; } = string.Empty;
         public bool IsTruncated { get; set; }
         public long TotalFileBytes { get; set; }
+        public bool HasFileStamp { get; set; }
+        public long FileLastWriteTimeUtcTicks { get; set; }
         public BitmapSource? Image { get; set; }
         public int ImagePixelWidth { get; set; }
         public int ImagePixelHeight { get; set; }
         public List<FilePreviewMetadataRow> MetadataRows { get; } = new List<FilePreviewMetadataRow>();
         public string StatusMessage { get; set; } = string.Empty;
         public bool CanOpenWithDefaultApp { get; set; }
+        public string OpenDefaultActionLabel { get; set; } = "用默认程序打开";
+        public string HtmlPageTitle { get; set; } = string.Empty;
+        public string HtmlMetaDescription { get; set; } = string.Empty;
         public MarkdownParsedDocument? ParsedMarkdown { get; set; }
         public bool MarkdownAutoRawFallback => ParsedMarkdown?.ExceedsComplexityBudget == true;
         public string MarkdownComplexityNotice => ParsedMarkdown?.ComplexityNotice ?? string.Empty;
+
+        public string GetDisplayText(bool expanded)
+        {
+            if (expanded)
+            {
+                if (!string.IsNullOrEmpty(FullDisplayText))
+                    return FullDisplayText;
+                return TextContent;
+            }
+
+            if (!string.IsNullOrEmpty(InitialDisplayText))
+                return InitialDisplayText;
+            if (!string.IsNullOrEmpty(FullDisplayText))
+                return FullDisplayText;
+            return TextContent;
+        }
     }
 
     internal static partial class FilePreviewService
     {
         public const int MaxTextPreviewBytes = 96 * 1024;
+        public const int InitialFastTextPreviewChars = 16 * 1024;
+        public const int InitialFastTextPreviewLines = 200;
+        public const int MaxPreviewDisplayLineLength = 512;
+        public const string TruncatedSingleLineSuffix = "… [单行过长已截断]";
+        public const int MaxHtmlSummaryScanBytes = 32 * 1024;
+        public const int MaxHtmlSummaryTitleChars = 240;
+        public const int MaxHtmlSummaryDescriptionChars = 480;
         public const long MaxImagePreviewBytes = 32L * 1024 * 1024;
         public const int MaxDecodedImageDimension = 1600;
         public const long MaxImageTotalPixels = 64L * 1024 * 1024;
@@ -71,6 +375,11 @@ namespace LeafTab.Services
             ".md", ".markdown", ".mdx", ".mkd"
         };
 
+        private static readonly HashSet<string> HtmlExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".html", ".htm"
+        };
+
         private static readonly HashSet<string> KnownTextExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             ".txt", ".log", ".json", ".jsonc", ".jsonl",
@@ -79,7 +388,7 @@ namespace LeafTab.Services
             ".csv", ".tsv", ".sql",
             ".cs", ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx", ".java", ".kt", ".kts",
             ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte",
-            ".html", ".htm", ".css", ".scss", ".less", ".svg",
+            ".css", ".scss", ".less", ".svg",
             ".py", ".pyw", ".rb", ".php", ".go", ".rs", ".swift", ".lua", ".pl", ".r",
             ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".psd1", ".bat", ".cmd",
             ".dockerfile", ".gitignore", ".gitattributes", ".editorconfig",
@@ -226,11 +535,19 @@ namespace LeafTab.Services
                         return AttachIcon(imageData);
                 }
 
+                bool isHtml = HtmlExtensions.Contains(ext);
+                if (isHtml)
+                {
+                    if (TryLoadHtmlSummaryPreview(normalizedPath, fallbackTitle, resolvedType, fi, cancellationToken, out FilePreviewData? htmlData))
+                        return AttachIcon(htmlData!);
+                }
+
                 bool isMarkdown = MarkdownExtensions.Contains(ext);
                 bool isTextExt = isMarkdown ||
                                  KnownTextExtensions.Contains(ext) ||
                                  KnownTextFileNames.Contains(fileName);
-                bool canSniff = !isTextExt &&
+                bool canSniff = !isHtml &&
+                                !isTextExt &&
                                 !KnownBinaryExtensions.Contains(ext) &&
                                 !ImageExtensions.Contains(ext) &&
                                 fileLength <= MaxSniffableUnknownFileBytes;
@@ -446,6 +763,8 @@ namespace LeafTab.Services
                     ? $"{typeName} · {oversizedPixelW} × {oversizedPixelH} · {sizeText}"
                     : $"{typeName} · {sizeText}",
                 TotalFileBytes = fi.Length,
+                HasFileStamp = true,
+                FileLastWriteTimeUtcTicks = fi.LastWriteTimeUtc.Ticks,
                 ImagePixelWidth = oversizedPixelW,
                 ImagePixelHeight = oversizedPixelH,
                 CanOpenWithDefaultApp = true,
@@ -525,6 +844,8 @@ namespace LeafTab.Services
                 Title = title,
                 Subtitle = $"{typeName} · {rawPixelW} × {rawPixelH} · {sizeText}",
                 TotalFileBytes = fi.Length,
+                HasFileStamp = true,
+                FileLastWriteTimeUtcTicks = fi.LastWriteTimeUtc.Ticks,
                 Image = bmp,
                 ImagePixelWidth = rawPixelW,
                 ImagePixelHeight = rawPixelH,
@@ -658,6 +979,718 @@ namespace LeafTab.Services
             return corrected;
         }
 
+        internal static bool TryReadLocalFileStamp(string? fullPath, out long lastWriteTimeUtcTicks, out long length)
+        {
+            lastWriteTimeUtcTicks = 0;
+            length = 0;
+
+            if (string.IsNullOrWhiteSpace(fullPath))
+                return false;
+
+            string trimmed = fullPath!.Trim();
+            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) &&
+                !trimmed.StartsWith(@"\\wsl", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            try
+            {
+                var fi = new FileInfo(trimmed);
+                if (!fi.Exists)
+                    return false;
+
+                lastWriteTimeUtcTicks = fi.LastWriteTimeUtc.Ticks;
+                length = fi.Length;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool TryLoadHtmlSummaryPreview(
+            string filePath,
+            string title,
+            string typeName,
+            FileInfo fi,
+            CancellationToken cancellationToken,
+            out FilePreviewData? data)
+        {
+            data = null;
+            long fileLength = fi.Length;
+            long lastWriteTicks = fi.LastWriteTimeUtc.Ticks;
+            string sizeText = PidlManager.FormatByteSize((ulong)Math.Max(0, fileLength));
+
+            if (fileLength == 0)
+            {
+                var emptyCard = new FilePreviewData
+                {
+                    Kind = FilePreviewKind.HtmlSummary,
+                    FilePath = filePath,
+                    Title = title,
+                    Subtitle = $"{typeName} · 0 字节（空文件）",
+                    TextContent = string.Empty,
+                    InitialDisplayText = string.Empty,
+                    FullDisplayText = string.Empty,
+                    EncodingName = "UTF-8",
+                    TotalFileBytes = 0,
+                    HasFileStamp = true,
+                    FileLastWriteTimeUtcTicks = lastWriteTicks,
+                    CanOpenWithDefaultApp = true,
+                    OpenDefaultActionLabel = "在浏览器中打开",
+                    StatusMessage = "网页文件默认以安全摘要卡片展示（不执行脚本）；点击右上角「源码」可按需查看源码，或点击下方按钮在浏览器中打开。"
+                };
+                emptyCard.MetadataRows.Add(new FilePreviewMetadataRow { Label = "网页标题", Value = "（未声明标题）" });
+                emptyCard.MetadataRows.Add(new FilePreviewMetadataRow { Label = "大小", Value = $"{sizeText} (0 字节)" });
+                emptyCard.MetadataRows.Add(new FilePreviewMetadataRow { Label = "修改时间", Value = fi.LastWriteTime.ToString("yyyy/MM/dd HH:mm:ss") });
+                emptyCard.MetadataRows.Add(new FilePreviewMetadataRow { Label = "路径", Value = filePath });
+                data = emptyCard;
+                return true;
+            }
+
+            byte[] buffer = new byte[MaxTextPreviewBytes];
+            int bytesRead = 0;
+            bool isTruncated = fileLength > MaxTextPreviewBytes;
+
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 16384))
+            {
+                while (bytesRead < buffer.Length)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    int n = fs.Read(buffer, bytesRead, buffer.Length - bytesRead);
+                    if (n <= 0)
+                        break;
+                    bytesRead += n;
+                }
+
+                if (!isTruncated && fs.Position < fs.Length)
+                    isTruncated = true;
+            }
+
+            if (LooksLikeBinary(buffer, bytesRead))
+                return false;
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            string decoded = DecodeTextBuffer(buffer, bytesRead, isTruncated, out string encodingLabel);
+            decoded = decoded.Replace("\r\n", "\n").Replace('\r', '\n');
+
+            // Only scan up to the first 32 KB for <title> and <meta name="description"> metadata.
+            string headerScanSource = bytesRead <= MaxHtmlSummaryScanBytes
+                ? decoded
+                : DecodeTextBuffer(buffer, MaxHtmlSummaryScanBytes, isTruncated: true, out _);
+            HtmlSummaryMetadata htmlMeta = ExtractHtmlSummaryMetadata(headerScanSource);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            TextDisplayProjection projection = BuildTextDisplayProjection(decoded);
+
+            var card = new FilePreviewData
+            {
+                Kind = FilePreviewKind.HtmlSummary,
+                FilePath = filePath,
+                Title = title,
+                Subtitle = $"{typeName} · {sizeText} · {encodingLabel}",
+                TextContent = decoded,
+                InitialDisplayText = projection.InitialDisplayText,
+                FullDisplayText = projection.FullDisplayText,
+                CanExpandTextPreview = projection.CanExpand,
+                HasLongLineTruncation = projection.HasLongLineTruncation,
+                TruncatedLineCount = projection.TruncatedLineCount,
+                InitialDisplayLines = projection.InitialDisplayLines,
+                TotalDisplayLines = projection.TotalDisplayLines,
+                EncodingName = encodingLabel,
+                IsTruncated = isTruncated,
+                TotalFileBytes = fileLength,
+                HasFileStamp = true,
+                FileLastWriteTimeUtcTicks = lastWriteTicks,
+                CanOpenWithDefaultApp = true,
+                OpenDefaultActionLabel = "在浏览器中打开",
+                HtmlPageTitle = htmlMeta.Title,
+                HtmlMetaDescription = htmlMeta.Description,
+                StatusMessage = "网页文件默认以安全摘要卡片展示（不执行脚本）；点击右上角「源码」可按需查看源码，或点击下方按钮在浏览器中打开。"
+            };
+
+            card.MetadataRows.Add(new FilePreviewMetadataRow
+            {
+                Label = "网页标题",
+                Value = string.IsNullOrEmpty(htmlMeta.Title) ? "（未声明标题）" : htmlMeta.Title
+            });
+            if (!string.IsNullOrEmpty(htmlMeta.Description))
+            {
+                card.MetadataRows.Add(new FilePreviewMetadataRow
+                {
+                    Label = "简介",
+                    Value = htmlMeta.Description
+                });
+            }
+            card.MetadataRows.Add(new FilePreviewMetadataRow { Label = "大小", Value = $"{sizeText} ({fileLength:N0} 字节)" });
+            card.MetadataRows.Add(new FilePreviewMetadataRow { Label = "修改时间", Value = fi.LastWriteTime.ToString("yyyy/MM/dd HH:mm:ss") });
+            card.MetadataRows.Add(new FilePreviewMetadataRow { Label = "路径", Value = filePath });
+
+            data = card;
+            return true;
+        }
+
+        internal static TextDisplayProjection BuildTextDisplayProjection(
+            string? text,
+            int maxInitialChars = InitialFastTextPreviewChars,
+            int maxInitialLines = InitialFastTextPreviewLines,
+            int maxLineLength = MaxPreviewDisplayLineLength)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return new TextDisplayProjection(
+                    string.Empty,
+                    string.Empty,
+                    canExpand: false,
+                    hasLongLineTruncation: false,
+                    truncatedLineCount: 0,
+                    initialDisplayLines: 0,
+                    totalDisplayLines: 0);
+            }
+
+            string source = text!;
+            int effectiveMaxLine = Math.Max(16, maxLineLength);
+            int effectiveMaxInitialChars = Math.Max(16, maxInitialChars);
+            int effectiveMaxInitialLines = Math.Max(1, maxInitialLines);
+
+            var fullSb = new StringBuilder(Math.Min(source.Length, 4096));
+            var initialSb = new StringBuilder(Math.Min(source.Length, effectiveMaxInitialChars + 128));
+
+            bool initialComplete = false;
+            int totalLines = 0;
+            int initialLines = 0;
+            int truncatedLineCount = 0;
+            int pos = 0;
+
+            while (pos < source.Length)
+            {
+                int nl = source.IndexOf('\n', pos);
+                bool hasNewline = nl >= 0;
+                int lineEnd = hasNewline ? nl : source.Length;
+                int lineLen = lineEnd - pos;
+
+                bool lineTruncated = lineLen > effectiveMaxLine;
+                int keptLen = lineLen;
+                if (lineTruncated)
+                {
+                    keptLen = effectiveMaxLine;
+                    if (keptLen > 0 && pos + keptLen < lineEnd && char.IsHighSurrogate(source[pos + keptLen - 1]))
+                        keptLen--;
+                    truncatedLineCount++;
+                }
+
+                if (totalLines > 0)
+                    fullSb.Append('\n');
+                if (keptLen > 0)
+                    fullSb.Append(source, pos, keptLen);
+                if (lineTruncated)
+                    fullSb.Append(TruncatedSingleLineSuffix);
+
+                if (!initialComplete)
+                {
+                    if (initialLines >= effectiveMaxInitialLines)
+                    {
+                        initialComplete = true;
+                    }
+                    else
+                    {
+                        int displayLineLen = keptLen + (lineTruncated ? TruncatedSingleLineSuffix.Length : 0);
+                        int newlineCost = initialLines > 0 ? 1 : 0;
+                        if (initialLines > 0 && initialSb.Length + newlineCost + displayLineLen > effectiveMaxInitialChars)
+                        {
+                            initialComplete = true;
+                        }
+                        else
+                        {
+                            if (initialLines > 0)
+                                initialSb.Append('\n');
+                            if (keptLen > 0)
+                                initialSb.Append(source, pos, keptLen);
+                            if (lineTruncated)
+                                initialSb.Append(TruncatedSingleLineSuffix);
+                            initialLines++;
+                        }
+                    }
+                }
+
+                totalLines++;
+
+                if (!hasNewline)
+                    break;
+
+                pos = nl + 1;
+                if (pos == source.Length)
+                {
+                    fullSb.Append('\n');
+                    if (!initialComplete)
+                        initialSb.Append('\n');
+                    break;
+                }
+            }
+
+            string fullText = fullSb.ToString();
+            string initialText = initialComplete ? initialSb.ToString() : fullText;
+            bool canExpand = initialComplete && initialText.Length < fullText.Length;
+
+            return new TextDisplayProjection(
+                initialText,
+                fullText,
+                canExpand,
+                truncatedLineCount > 0,
+                truncatedLineCount,
+                initialLines,
+                totalLines);
+        }
+
+        internal static HtmlSummaryMetadata ExtractHtmlSummaryMetadata(string? html)
+        {
+            if (string.IsNullOrEmpty(html))
+                return new HtmlSummaryMetadata(string.Empty, string.Empty);
+
+            string source = html!;
+            int limit = Math.Min(source.Length, MaxHtmlSummaryScanBytes);
+            string title = string.Empty;
+            string primaryDescription = string.Empty;
+            string fallbackDescription = string.Empty;
+
+            int i = 0;
+            while (i < limit)
+            {
+                int lt = source.IndexOf('<', i, limit - i);
+                if (lt < 0 || lt + 1 >= limit)
+                    break;
+
+                // Skip HTML comments: <!-- ... -->
+                if (lt + 3 < limit && source[lt + 1] == '!' && source[lt + 2] == '-' && source[lt + 3] == '-')
+                {
+                    int commentStart = lt + 4;
+                    int commentEnd = commentStart < limit
+                        ? source.IndexOf("-->", commentStart, limit - commentStart, StringComparison.Ordinal)
+                        : -1;
+                    if (commentEnd < 0)
+                        break;
+                    i = commentEnd + 3;
+                    continue;
+                }
+
+                int nameStart = lt + 1;
+                if (!IsAsciiLetter(source[nameStart]))
+                {
+                    i = lt + 1;
+                    continue;
+                }
+
+                int nameEnd = nameStart + 1;
+                while (nameEnd < limit && IsAsciiTagNameChar(source[nameEnd]))
+                    nameEnd++;
+
+                int nameLen = nameEnd - nameStart;
+                bool hasTagBoundary = nameEnd < limit &&
+                                      (source[nameEnd] == '>' || source[nameEnd] == '/' || char.IsWhiteSpace(source[nameEnd]));
+                if (!hasTagBoundary)
+                {
+                    i = nameEnd;
+                    continue;
+                }
+
+                // Skip <script>...</script> and <style>...</style> blocks completely.
+                if (EqualsAsciiIgnoreCase(source, nameStart, nameLen, "script") ||
+                    EqualsAsciiIgnoreCase(source, nameStart, nameLen, "style"))
+                {
+                    string closingTag = EqualsAsciiIgnoreCase(source, nameStart, nameLen, "script")
+                        ? "</script"
+                        : "</style";
+                    int openClose = FindHtmlTagClose(source, nameEnd, limit, out bool selfClosing);
+                    if (openClose < 0)
+                        break;
+                    if (selfClosing)
+                    {
+                        i = openClose + 1;
+                        continue;
+                    }
+
+                    int closeTagPos = FindClosingTag(source, openClose + 1, limit, closingTag);
+                    if (closeTagPos < 0)
+                        break;
+
+                    int closeAfter = closeTagPos + closingTag.Length;
+                    int closeGt = closeAfter < limit
+                        ? source.IndexOf('>', closeAfter, limit - closeAfter)
+                        : -1;
+                    if (closeGt < 0)
+                        break;
+                    i = closeGt + 1;
+                    continue;
+                }
+
+                if (EqualsAsciiIgnoreCase(source, nameStart, nameLen, "title"))
+                {
+                    int openClose = FindHtmlTagClose(source, nameEnd, limit, out bool selfClosing);
+                    if (openClose < 0)
+                        break;
+                    if (selfClosing)
+                    {
+                        i = openClose + 1;
+                        continue;
+                    }
+
+                    int contentStart = openClose + 1;
+                    int closePos = FindClosingTag(source, contentStart, limit, "</title");
+                    int contentEnd;
+                    int nextPos;
+                    if (closePos >= 0)
+                    {
+                        contentEnd = closePos;
+                        int closeTitleAfter = closePos + 7;
+                        int closeGt = closeTitleAfter < limit
+                            ? source.IndexOf('>', closeTitleAfter, limit - closeTitleAfter)
+                            : -1;
+                        nextPos = closeGt >= 0 ? closeGt + 1 : closeTitleAfter;
+                    }
+                    else
+                    {
+                        // Gracefully bound malformed unclosed <title> tags.
+                        int fallbackBound = Math.Min(limit, contentStart + 1024);
+                        int nextTag = FindEarlyMalformedTitleBoundary(source, contentStart, fallbackBound);
+                        contentEnd = nextTag >= 0 ? nextTag : fallbackBound;
+                        nextPos = contentEnd;
+                    }
+
+                    if (string.IsNullOrEmpty(title) && contentEnd > contentStart)
+                    {
+                        string rawTitle = source.Substring(contentStart, contentEnd - contentStart);
+                        string cleaned = SanitizeHtmlMetadataText(rawTitle, MaxHtmlSummaryTitleChars);
+                        if (!string.IsNullOrEmpty(cleaned))
+                            title = cleaned;
+                    }
+
+                    i = Math.Max(nextPos, openClose + 1);
+                    if (!string.IsNullOrEmpty(title) && !string.IsNullOrEmpty(primaryDescription))
+                        break;
+                    continue;
+                }
+
+                if (EqualsAsciiIgnoreCase(source, nameStart, nameLen, "meta"))
+                {
+                    int tagClose = ParseHtmlMetaTag(
+                        source,
+                        nameEnd,
+                        limit,
+                        out string metaName,
+                        out string metaProperty,
+                        out string metaContent);
+
+                    i = tagClose >= 0 ? tagClose + 1 : limit;
+
+                    if (!string.IsNullOrEmpty(metaContent))
+                    {
+                        if (string.Equals(metaName, "description", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (string.IsNullOrEmpty(primaryDescription))
+                            {
+                                string cleaned = SanitizeHtmlMetadataText(metaContent, MaxHtmlSummaryDescriptionChars);
+                                if (!string.IsNullOrEmpty(cleaned))
+                                    primaryDescription = cleaned;
+                            }
+                        }
+                        else if (string.Equals(metaProperty, "og:description", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(metaName, "twitter:description", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (string.IsNullOrEmpty(fallbackDescription))
+                            {
+                                string cleaned = SanitizeHtmlMetadataText(metaContent, MaxHtmlSummaryDescriptionChars);
+                                if (!string.IsNullOrEmpty(cleaned))
+                                    fallbackDescription = cleaned;
+                            }
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(title) && !string.IsNullOrEmpty(primaryDescription))
+                        break;
+                    continue;
+                }
+
+                i = nameEnd;
+            }
+
+            string finalDescription = !string.IsNullOrEmpty(primaryDescription) ? primaryDescription : fallbackDescription;
+            return new HtmlSummaryMetadata(title, finalDescription);
+        }
+
+        private static int FindHtmlTagClose(string source, int start, int limit, out bool selfClosing)
+        {
+            selfClosing = false;
+            char quote = '\0';
+            for (int i = start; i < limit; i++)
+            {
+                char ch = source[i];
+                if (quote != '\0')
+                {
+                    if (ch == quote)
+                        quote = '\0';
+                    continue;
+                }
+
+                if (ch == '"' || ch == '\'')
+                {
+                    quote = ch;
+                    continue;
+                }
+
+                if (ch == '>')
+                {
+                    for (int k = i - 1; k >= start; k--)
+                    {
+                        if (!char.IsWhiteSpace(source[k]))
+                        {
+                            selfClosing = source[k] == '/';
+                            break;
+                        }
+                    }
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private static int FindClosingTag(string source, int start, int limit, string lowerClosingPrefix)
+        {
+            int pos = start;
+            int prefixLen = lowerClosingPrefix.Length;
+            while (pos < limit)
+            {
+                int found = source.IndexOf(lowerClosingPrefix, pos, limit - pos, StringComparison.OrdinalIgnoreCase);
+                if (found < 0)
+                    return -1;
+
+                int after = found + prefixLen;
+                if (after >= limit || source[after] == '>' || char.IsWhiteSpace(source[after]))
+                    return found;
+
+                pos = after;
+            }
+
+            return -1;
+        }
+
+        private static int FindEarlyMalformedTitleBoundary(string source, int start, int limit)
+        {
+            int earliest = -1;
+            string[] markers = { "</head", "<body", "<meta", "<link", "<script", "<style" };
+            for (int m = 0; m < markers.Length; m++)
+            {
+                int idx = source.IndexOf(markers[m], start, limit - start, StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0 && (earliest < 0 || idx < earliest))
+                    earliest = idx;
+            }
+            return earliest;
+        }
+
+        private static int ParseHtmlMetaTag(
+            string source,
+            int start,
+            int limit,
+            out string metaName,
+            out string metaProperty,
+            out string metaContent)
+        {
+            metaName = string.Empty;
+            metaProperty = string.Empty;
+            metaContent = string.Empty;
+
+            int i = start;
+            while (i < limit)
+            {
+                while (i < limit && (char.IsWhiteSpace(source[i]) || source[i] == '/'))
+                    i++;
+
+                if (i >= limit)
+                    return -1;
+
+                if (source[i] == '>')
+                    return i;
+
+                int attrStart = i;
+                while (i < limit && !char.IsWhiteSpace(source[i]) && source[i] != '=' && source[i] != '>' && source[i] != '/')
+                    i++;
+
+                int attrLen = i - attrStart;
+                if (attrLen == 0)
+                {
+                    i++;
+                    continue;
+                }
+
+                while (i < limit && char.IsWhiteSpace(source[i]))
+                    i++;
+
+                string attrValue = string.Empty;
+                if (i < limit && source[i] == '=')
+                {
+                    i++;
+                    while (i < limit && char.IsWhiteSpace(source[i]))
+                        i++;
+
+                    if (i < limit)
+                    {
+                        char first = source[i];
+                        if (first == '"' || first == '\'')
+                        {
+                            char quote = first;
+                            i++;
+                            int valStart = i;
+                            int closeQuote = valStart < limit
+                                ? source.IndexOf(quote, valStart, limit - valStart)
+                                : -1;
+                            if (closeQuote >= 0)
+                            {
+                                attrValue = source.Substring(valStart, closeQuote - valStart);
+                                i = closeQuote + 1;
+                            }
+                            else
+                            {
+                                attrValue = source.Substring(valStart, limit - valStart);
+                                return -1;
+                            }
+                        }
+                        else
+                        {
+                            int valStart = i;
+                            while (i < limit && !char.IsWhiteSpace(source[i]) && source[i] != '>')
+                                i++;
+                            int valEnd = i;
+                            if (valEnd > valStart && source[valEnd - 1] == '/' && i < limit && source[i] == '>')
+                                valEnd--;
+                            attrValue = source.Substring(valStart, valEnd - valStart);
+                        }
+                    }
+                }
+
+                if (EqualsAsciiIgnoreCase(source, attrStart, attrLen, "name"))
+                {
+                    metaName = attrValue.Trim();
+                }
+                else if (EqualsAsciiIgnoreCase(source, attrStart, attrLen, "property"))
+                {
+                    metaProperty = attrValue.Trim();
+                }
+                else if (EqualsAsciiIgnoreCase(source, attrStart, attrLen, "content"))
+                {
+                    metaContent = attrValue;
+                }
+            }
+
+            return -1;
+        }
+
+        private static string SanitizeHtmlMetadataText(string raw, int maxLength)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return string.Empty;
+
+            string stripped = StripHtmlTagsLinear(raw);
+            string decoded = WebUtility.HtmlDecode(stripped) ?? string.Empty;
+
+            var sb = new StringBuilder(Math.Min(decoded.Length, maxLength + 4));
+            bool lastWasSpace = true;
+
+            for (int i = 0; i < decoded.Length; i++)
+            {
+                char ch = decoded[i];
+                if (char.IsWhiteSpace(ch) || ch == '\u00A0' || (ch < 0x20 && ch != '\0'))
+                {
+                    if (!lastWasSpace && sb.Length > 0)
+                    {
+                        sb.Append(' ');
+                        lastWasSpace = true;
+                    }
+                    continue;
+                }
+
+                if (ch == '\0')
+                    continue;
+
+                if (sb.Length >= maxLength)
+                {
+                    while (sb.Length > 0 && sb[sb.Length - 1] == ' ')
+                        sb.Length--;
+                    if (sb.Length > 0 && char.IsHighSurrogate(sb[sb.Length - 1]))
+                        sb.Length--;
+                    sb.Append('…');
+                    return sb.ToString();
+                }
+
+                sb.Append(ch);
+                lastWasSpace = false;
+            }
+
+            while (sb.Length > 0 && sb[sb.Length - 1] == ' ')
+                sb.Length--;
+
+            return sb.ToString();
+        }
+
+        private static string StripHtmlTagsLinear(string text)
+        {
+            if (text.IndexOf('<') < 0)
+                return text;
+
+            var sb = new StringBuilder(text.Length);
+            int i = 0;
+            while (i < text.Length)
+            {
+                char ch = text[i];
+                if (ch == '<' && i + 1 < text.Length)
+                {
+                    char next = text[i + 1];
+                    if (IsAsciiLetter(next) || next == '/' || next == '!' || next == '?')
+                    {
+                        int gt = FindHtmlTagClose(text, i + 1, text.Length, out _);
+                        if (gt >= 0)
+                        {
+                            i = gt + 1;
+                            continue;
+                        }
+
+                        sb.Append(text, i, text.Length - i);
+                        break;
+                    }
+                }
+
+                sb.Append(ch);
+                i++;
+            }
+
+            return sb.ToString();
+        }
+
+        private static bool IsAsciiLetter(char ch) =>
+            (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+
+        private static bool IsAsciiTagNameChar(char ch) =>
+            IsAsciiLetter(ch) || (ch >= '0' && ch <= '9') || ch == '-' || ch == ':' || ch == '_';
+
+        private static bool EqualsAsciiIgnoreCase(string source, int start, int length, string lowerAsciiTarget)
+        {
+            if (length != lowerAsciiTarget.Length || start + length > source.Length)
+                return false;
+
+            for (int i = 0; i < length; i++)
+            {
+                char c = source[start + i];
+                if (c >= 'A' && c <= 'Z')
+                    c = (char)(c + 32);
+                if (c != lowerAsciiTarget[i])
+                    return false;
+            }
+
+            return true;
+        }
+
         private static bool TryLoadTextPreview(
             string filePath,
             string title,
@@ -668,6 +1701,7 @@ namespace LeafTab.Services
             out FilePreviewData? data)
         {
             data = null;
+            long lastWriteTicks = fi.LastWriteTimeUtc.Ticks;
             if (fi.Length == 0)
             {
                 data = new FilePreviewData
@@ -677,8 +1711,12 @@ namespace LeafTab.Services
                     Title = title,
                     Subtitle = $"{typeName} · 0 字节（空文件）",
                     TextContent = string.Empty,
+                    InitialDisplayText = string.Empty,
+                    FullDisplayText = string.Empty,
                     EncodingName = "UTF-8",
                     TotalFileBytes = 0,
+                    HasFileStamp = true,
+                    FileLastWriteTimeUtcTicks = lastWriteTicks,
                     CanOpenWithDefaultApp = true
                 };
                 return true;
@@ -709,6 +1747,9 @@ namespace LeafTab.Services
             string decoded = DecodeTextBuffer(buffer, bytesRead, isTruncated, out string encodingLabel);
             decoded = decoded.Replace("\r\n", "\n").Replace('\r', '\n');
 
+            cancellationToken.ThrowIfCancellationRequested();
+            TextDisplayProjection projection = BuildTextDisplayProjection(decoded);
+
             MarkdownParsedDocument? parsedMd = null;
             if (isMarkdown)
             {
@@ -724,9 +1765,18 @@ namespace LeafTab.Services
                 Title = title,
                 Subtitle = $"{typeName} · {sizeText} · {encodingLabel}",
                 TextContent = decoded,
+                InitialDisplayText = projection.InitialDisplayText,
+                FullDisplayText = projection.FullDisplayText,
+                CanExpandTextPreview = projection.CanExpand,
+                HasLongLineTruncation = projection.HasLongLineTruncation,
+                TruncatedLineCount = projection.TruncatedLineCount,
+                InitialDisplayLines = projection.InitialDisplayLines,
+                TotalDisplayLines = projection.TotalDisplayLines,
                 EncodingName = encodingLabel,
                 IsTruncated = isTruncated,
                 TotalFileBytes = fi.Length,
+                HasFileStamp = true,
+                FileLastWriteTimeUtcTicks = lastWriteTicks,
                 CanOpenWithDefaultApp = true,
                 ParsedMarkdown = parsedMd
             };

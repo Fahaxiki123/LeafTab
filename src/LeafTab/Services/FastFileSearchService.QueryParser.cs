@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using LeafTab.Interop;
+using LeafTab.Models;
 using FILETIME = System.Runtime.InteropServices.ComTypes.FILETIME;
 
 namespace LeafTab.Services
@@ -155,6 +156,119 @@ namespace LeafTab.Services
                 ["code"] = new[] { "cs", "csproj", "sln", "xaml", "js", "ts", "tsx", "jsx", "py", "go", "rs", "c", "cpp", "h", "hpp", "java", "kt", "json", "xml", "yaml", "yml", "toml", "ps1", "sh", "cmd", "bat", "html", "css", "scss", "sql" },
                 ["exe"] = new[] { "exe", "msi", "bat", "cmd", "ps1", "com", "msix" }
             };
+
+        internal static string ComposeEffectiveSearchQuery(
+            string? userInput,
+            SearchTypeFilter type,
+            SearchDateFilter date,
+            SearchSizeFilter size)
+        {
+            string trimmedInput = (userInput ?? string.Empty).Trim();
+            if (type == SearchTypeFilter.All &&
+                date == SearchDateFilter.Any &&
+                size == SearchSizeFilter.Any)
+            {
+                return trimmedInput;
+            }
+
+            bool hasExplicitType = false;
+            bool hasExplicitDate = false;
+            bool hasExplicitSize = false;
+
+            if (!string.IsNullOrEmpty(trimmedInput))
+            {
+                List<List<string>> groups = TokenizeConjunctionOfDisjunctions(trimmedInput);
+                for (int g = 0; g < groups.Count; g++)
+                {
+                    List<string> atoms = groups[g];
+                    for (int a = 0; a < atoms.Count; a++)
+                    {
+                        string atom = atoms[a];
+                        int colonIdx = atom.IndexOf(':');
+                        bool isDriveSpec = colonIdx == 1 &&
+                            ((atom[0] >= 'A' && atom[0] <= 'Z') || (atom[0] >= 'a' && atom[0] <= 'z'));
+                        if (colonIdx <= 0 || isDriveSpec)
+                            continue;
+
+                        string prefix = atom.Substring(0, colonIdx);
+                        if (string.Equals(prefix, "type", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(prefix, "kind", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(prefix, "folder", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(prefix, "dir", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasExplicitType = true;
+                        }
+                        else if (string.Equals(prefix, "dm", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(prefix, "datemodified", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(prefix, "date", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasExplicitDate = true;
+                        }
+                        else if (string.Equals(prefix, "size", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasExplicitSize = true;
+                        }
+                    }
+                }
+            }
+
+            var parts = new List<string>(4);
+            if (!string.IsNullOrEmpty(trimmedInput))
+                parts.Add(trimmedInput);
+
+            if (!hasExplicitType)
+            {
+                switch (type)
+                {
+                    case SearchTypeFilter.Image:
+                        parts.Add("type:image");
+                        break;
+                    case SearchTypeFilter.Document:
+                        parts.Add("type:doc");
+                        break;
+                    case SearchTypeFilter.Code:
+                        parts.Add("type:code");
+                        break;
+                    case SearchTypeFilter.Folder:
+                        parts.Add("folder:");
+                        break;
+                }
+            }
+
+            if (!hasExplicitDate)
+            {
+                switch (date)
+                {
+                    case SearchDateFilter.Today:
+                        parts.Add("dm:today");
+                        break;
+                    case SearchDateFilter.ThisWeek:
+                        parts.Add("dm:thisweek");
+                        break;
+                    case SearchDateFilter.ThisMonth:
+                        parts.Add("dm:thismonth");
+                        break;
+                }
+            }
+
+            if (!hasExplicitSize)
+            {
+                switch (size)
+                {
+                    case SearchSizeFilter.Over10MB:
+                        parts.Add("size:>10mb");
+                        break;
+                    case SearchSizeFilter.Over100MB:
+                        parts.Add("size:>100mb");
+                        break;
+                    case SearchSizeFilter.Empty:
+                        parts.Add("size:empty");
+                        break;
+                }
+            }
+
+            return string.Join(" ", parts);
+        }
 
         internal static ParsedSearchQuery ParseQuery(string query)
         {
@@ -658,6 +772,7 @@ namespace LeafTab.Services
             switch (s.ToLowerInvariant())
             {
                 case "empty":
+                case "空":
                     minBytes = 0;
                     maxBytes = 0;
                     return true;
@@ -836,15 +951,18 @@ namespace LeafTab.Services
             switch (s.ToLowerInvariant())
             {
                 case "today":
+                case "今天":
                     minFileTimeUtc = ToSafeFileTimeUtc(todayLocal);
                     maxFileTimeUtc = ToSafeFileTimeUtc(tomorrowLocal) - 1;
                     return true;
                 case "yesterday":
+                case "昨天":
                     minFileTimeUtc = ToSafeFileTimeUtc(todayLocal.AddDays(-1));
                     maxFileTimeUtc = ToSafeFileTimeUtc(todayLocal) - 1;
                     return true;
                 case "thisweek":
                 case "week":
+                case "本周":
                 {
                     int delta = (7 + (int)todayLocal.DayOfWeek - (int)DayOfWeek.Monday) % 7;
                     minFileTimeUtc = ToSafeFileTimeUtc(todayLocal.AddDays(-delta));
@@ -858,6 +976,7 @@ namespace LeafTab.Services
                     return true;
                 case "thismonth":
                 case "month":
+                case "本月":
                     minFileTimeUtc = ToSafeFileTimeUtc(new DateTime(todayLocal.Year, todayLocal.Month, 1, 0, 0, 0, DateTimeKind.Local));
                     maxFileTimeUtc = ToSafeFileTimeUtc(tomorrowLocal) - 1;
                     return true;

@@ -13,6 +13,35 @@ using LeafTab.Shared;
 
 namespace LeafTab.Services
 {
+    internal sealed class ShellTakeoverHealthSnapshot
+    {
+        public bool DelegateExecuteReady { get; }
+        public bool ExplorerLauncherBridgeReady { get; }
+        public bool ConservativeModeActive { get; }
+        public bool IsFixedInstallLocation { get; }
+        public string CurrentExePath { get; }
+        public bool DefaultExplorerEnabled { get; }
+        public bool ContextMenuEnabled { get; }
+
+        public ShellTakeoverHealthSnapshot(
+            bool delegateExecuteReady,
+            bool explorerLauncherBridgeReady,
+            bool conservativeModeActive,
+            bool isFixedInstallLocation,
+            string currentExePath,
+            bool defaultExplorerEnabled,
+            bool contextMenuEnabled)
+        {
+            DelegateExecuteReady = delegateExecuteReady;
+            ExplorerLauncherBridgeReady = explorerLauncherBridgeReady;
+            ConservativeModeActive = conservativeModeActive;
+            IsFixedInstallLocation = isFixedInstallLocation;
+            CurrentExePath = currentExePath ?? string.Empty;
+            DefaultExplorerEnabled = defaultExplorerEnabled;
+            ContextMenuEnabled = contextMenuEnabled;
+        }
+    }
+
     internal static class ShellIntegrationService
     {
         internal const string DefaultClassesRoot = @"Software\Classes";
@@ -53,17 +82,54 @@ namespace LeafTab.Services
         public static (bool Ok, string Message) SetContextMenuEnabled(bool enable) =>
             SetContextMenuEnabledCore(enable, GetCurrentExecutablePath(), DefaultClassesRoot, notifyShell: true);
 
+        private static bool ResolveConfiguredConservativeMode() =>
+            AppConfigStore.TryGetCurrentConservativeTakeoverMode() ??
+            AppConfigService.GetConservativeTakeoverModeForDefaultConfig();
+
         public static bool IsDefaultExplorerEnabled() =>
-            IsDefaultExplorerEnabledCore(DefaultClassesRoot, GetCurrentExecutablePath());
+            IsDefaultExplorerEnabled(conservativeMode: null);
+
+        public static bool IsDefaultExplorerEnabled(bool? conservativeMode) =>
+            IsDefaultExplorerEnabledCore(
+                DefaultClassesRoot,
+                GetCurrentExecutablePath(),
+                conservativeMode ?? ResolveConfiguredConservativeMode());
 
         public static (bool Ok, string Message) SetDefaultExplorerEnabled(bool enable) =>
-            SetDefaultExplorerEnabledCore(enable, GetCurrentExecutablePath(), DefaultClassesRoot, DefaultBackupRoot, notifyShell: true);
+            SetDefaultExplorerEnabled(enable, conservativeMode: null);
+
+        public static (bool Ok, string Message) SetDefaultExplorerEnabled(bool enable, bool? conservativeMode) =>
+            SetDefaultExplorerEnabledCore(
+                enable,
+                GetCurrentExecutablePath(),
+                DefaultClassesRoot,
+                DefaultBackupRoot,
+                notifyShell: true,
+                conservativeMode: conservativeMode ?? ResolveConfiguredConservativeMode());
 
         public static (bool Ok, string Message) SetDefaultExplorerEnabledForExe(bool enable, string targetExePath) =>
-            SetDefaultExplorerEnabledCore(enable, targetExePath, DefaultClassesRoot, DefaultBackupRoot, notifyShell: true);
+            SetDefaultExplorerEnabledForExe(enable, targetExePath, conservativeMode: null);
+
+        public static (bool Ok, string Message) SetDefaultExplorerEnabledForExe(bool enable, string targetExePath, bool? conservativeMode) =>
+            SetDefaultExplorerEnabledCore(
+                enable,
+                targetExePath,
+                DefaultClassesRoot,
+                DefaultBackupRoot,
+                notifyShell: true,
+                conservativeMode: conservativeMode ?? ResolveConfiguredConservativeMode());
 
         public static (bool Ok, string Message) SetContextMenuEnabledForExe(bool enable, string targetExePath) =>
             SetContextMenuEnabledCore(enable, targetExePath, DefaultClassesRoot, notifyShell: true);
+
+        public static ShellTakeoverHealthSnapshot GetHealthSnapshot() =>
+            GetHealthSnapshotCore(DefaultClassesRoot, exePath: null, conservativeMode: null);
+
+        public static ShellTakeoverHealthSnapshot GetHealthSnapshot(string? exePath) =>
+            GetHealthSnapshotCore(DefaultClassesRoot, exePath, conservativeMode: null);
+
+        public static ShellTakeoverHealthSnapshot GetHealthSnapshot(string? exePath, bool? conservativeMode) =>
+            GetHealthSnapshotCore(DefaultClassesRoot, exePath, conservativeMode);
 
         public static bool UnregisterAllOwned()
         {
@@ -72,14 +138,22 @@ namespace LeafTab.Services
             return defaults.Ok && context.Ok && !ShellAssociationRecovery.HasReferencesToExecutable(GetCurrentExecutablePath());
         }
 
-        public static void RepairRegisteredPathsIfMoved()
+        public static void RepairRegisteredPathsIfMoved() =>
+            RepairRegisteredPathsIfMoved(conservativeMode: null);
+
+        public static void RepairRegisteredPathsIfMoved(bool? conservativeMode)
         {
             try
             {
                 string exePath = GetCurrentExecutablePath();
                 if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
                 {
-                    RepairRegisteredPathsIfMovedCore(exePath, DefaultClassesRoot, DefaultBackupRoot, notifyShell: true);
+                    RepairRegisteredPathsIfMovedCore(
+                        exePath,
+                        DefaultClassesRoot,
+                        DefaultBackupRoot,
+                        notifyShell: true,
+                        conservativeMode: conservativeMode ?? ResolveConfiguredConservativeMode());
                 }
             }
             catch
@@ -164,7 +238,40 @@ namespace LeafTab.Services
             }
         }
 
-        internal static bool IsDefaultExplorerEnabledCore(string classesRoot, string? expectedExePath = null)
+        internal static ShellTakeoverHealthSnapshot GetHealthSnapshotCore(
+            string classesRoot,
+            string? exePath = null,
+            bool? conservativeMode = null)
+        {
+            string resolvedExe = string.IsNullOrWhiteSpace(exePath)
+                ? GetCurrentExecutablePath()
+                : exePath!;
+
+            bool isRealClasses = string.Equals(classesRoot, DefaultClassesRoot, StringComparison.OrdinalIgnoreCase);
+            bool configuredConservative = conservativeMode ?? (isRealClasses && ResolveConfiguredConservativeMode());
+
+            bool delegateReady = !string.IsNullOrWhiteSpace(resolvedExe) &&
+                                 IsDelegateExecuteLayerReadyCore(classesRoot, resolvedExe);
+            bool bridgeReady = !string.IsNullOrWhiteSpace(resolvedExe) &&
+                               IsExplorerLauncherBridgeReadyCore(classesRoot, resolvedExe);
+            bool defaultEnabled = delegateReady && (configuredConservative || bridgeReady);
+            bool conservativeActive = configuredConservative && delegateReady && !bridgeReady;
+            bool contextMenuEnabled = !string.IsNullOrWhiteSpace(resolvedExe) &&
+                                      IsContextMenuEnabledCore(classesRoot, resolvedExe);
+            bool isFixedInstallLocation = !string.IsNullOrWhiteSpace(resolvedExe) &&
+                                          !QuickLaunchAndInstallService.IsVolatileLaunchLocation(resolvedExe);
+
+            return new ShellTakeoverHealthSnapshot(
+                delegateExecuteReady: delegateReady,
+                explorerLauncherBridgeReady: bridgeReady,
+                conservativeModeActive: conservativeActive,
+                isFixedInstallLocation: isFixedInstallLocation,
+                currentExePath: resolvedExe,
+                defaultExplorerEnabled: defaultEnabled,
+                contextMenuEnabled: contextMenuEnabled);
+        }
+
+        internal static bool IsDelegateExecuteLayerReadyCore(string classesRoot, string expectedExePath)
         {
             try
             {
@@ -177,15 +284,9 @@ namespace LeafTab.Services
                     return false;
 
                 using RegistryKey? verbKey = dirShell.OpenSubKey(DefaultVerbKeyName);
-                using RegistryKey? command = verbKey?.OpenSubKey("command");
-                bool ownsDefault = verbKey != null &&
-                       string.Equals(verbKey.GetValue("LeafTabManaged") as string, "1", StringComparison.Ordinal) &&
-                       (expectedExePath == null ||
-                        (ShellAssociationRecovery.IsExpectedCommand(command?.GetValue(null) as string, expectedExePath, "\"%V \"") &&
-                         string.Equals(command?.GetValue("DelegateExecute") as string, LeafTabExecuteClsidString, StringComparison.OrdinalIgnoreCase)));
-                // The path-free probe is intentionally only an ownership/discovery probe
-                // for conservative repair. UI and interception require the full contract.
-                if (!ownsDefault || expectedExePath == null) return ownsDefault;
+                if (verbKey == null || !string.Equals(verbKey.GetValue("LeafTabManaged") as string, "1", StringComparison.Ordinal))
+                    return false;
+
                 foreach (string parent in new[] { "Directory", "Drive", "Folder" })
                 {
                     using RegistryKey? shell = Registry.CurrentUser.OpenSubKey($@"{classesRoot}\{parent}\shell");
@@ -193,6 +294,7 @@ namespace LeafTab.Services
                     if (!HasExpectedCommand(classesRoot, $@"{parent}\shell\{DefaultVerbKeyName}\command", expectedExePath, "\"%V \"", LeafTabExecuteClsidString)) return false;
                     if (!HasExpectedCommand(classesRoot, $@"{parent}\shell\open\command", expectedExePath, "\"%V \"", LeafTabExecuteClsidString)) return false;
                 }
+
                 return HasExpectedCommand(classesRoot, @"Folder\shell\explore\command", expectedExePath, "\"%V \"", LeafTabExecuteClsidString) &&
                        HasExpectedCommand(classesRoot, @"Folder\shell\opennewwindow\command", expectedExePath, "--new-window \"%V \"", LeafTabNewWindowExecuteClsidString) &&
                        HasExpectedCommand(classesRoot, @"Folder\shell\opennewtab\command", expectedExePath, "\"%V \"", LeafTabExecuteClsidString) &&
@@ -200,8 +302,59 @@ namespace LeafTab.Services
                        HasExpectedCommand(classesRoot, $@"CLSID\{WinExplorerClsidKeyName}\shell\open\command", expectedExePath, "\"此电脑\"", LeafTabExecuteClsidString) &&
                        HasExpectedCommand(classesRoot, $@"CLSID\{WinExplorerClsidKeyName}\shell\opennewwindow\command", expectedExePath, "--new-window \"此电脑\"", LeafTabNewWindowExecuteClsidString) &&
                        HasExpectedCommand(classesRoot, $@"CLSID\{LeafTabExecuteClsidString}\LocalServer32", expectedExePath, "--com-server", null) &&
-                       HasExpectedCommand(classesRoot, $@"CLSID\{LeafTabNewWindowExecuteClsidString}\LocalServer32", expectedExePath, "--com-server", null) &&
-                       ShellAssociationRecovery.OwnsExplorerLauncherBridge(classesRoot, expectedExePath);
+                       HasExpectedCommand(classesRoot, $@"CLSID\{LeafTabNewWindowExecuteClsidString}\LocalServer32", expectedExePath, "--com-server", null);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsExplorerLauncherBridgeReadyCore(string classesRoot, string expectedExePath)
+        {
+            try
+            {
+                if (!ShellAssociationRecovery.OwnsExplorerLauncherBridge(classesRoot, expectedExePath))
+                    return false;
+
+                using RegistryKey? inproc = Registry.CurrentUser.OpenSubKey($@"{classesRoot}\CLSID\{ShellAssociationRecovery.ExplorerLauncherClsid}\InprocServer32");
+                string? dllPath = inproc?.GetValue(null) as string;
+                return !string.IsNullOrWhiteSpace(dllPath) && File.Exists(dllPath);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static bool IsDefaultExplorerEnabledCore(
+            string classesRoot,
+            string? expectedExePath = null,
+            bool conservativeMode = false)
+        {
+            try
+            {
+                if (expectedExePath == null)
+                {
+                    using RegistryKey? dirShell = Registry.CurrentUser.OpenSubKey($@"{classesRoot}\Directory\shell");
+                    if (dirShell == null)
+                        return false;
+
+                    string? defVerb = dirShell.GetValue(null) as string;
+                    if (!string.Equals(defVerb, DefaultVerbKeyName, StringComparison.OrdinalIgnoreCase))
+                        return false;
+
+                    using RegistryKey? verbKey = dirShell.OpenSubKey(DefaultVerbKeyName);
+                    // The path-free probe is intentionally only an ownership/discovery probe
+                    // for conservative repair. UI and interception require the full contract.
+                    return verbKey != null &&
+                           string.Equals(verbKey.GetValue("LeafTabManaged") as string, "1", StringComparison.Ordinal);
+                }
+
+                if (!IsDelegateExecuteLayerReadyCore(classesRoot, expectedExePath))
+                    return false;
+
+                return conservativeMode || ShellAssociationRecovery.OwnsExplorerLauncherBridge(classesRoot, expectedExePath);
             }
             catch
             {
@@ -229,7 +382,8 @@ namespace LeafTab.Services
             string exePath,
             string classesRoot,
             string backupRoot,
-            bool notifyShell)
+            bool notifyShell,
+            bool conservativeMode = false)
         {
             try
             {
@@ -326,13 +480,20 @@ namespace LeafTab.Services
                         thisPcNewWinCmdVal);
 
                     // 3b. Deploy native ExplorerLauncher COM bridge DLL and register CLSID_ExplorerLauncher
-                    //     so direct `explorer.exe /select` & `explorer.exe <folder>` calls route directly
-                    //     to LeafTab before Explorer creates any CabinetWClass window.
-                    string bridgeDllPath = DeployExplorerBridgeDll(exePath);
-                    ApplyExplorerLauncherBridgeWithBackup(
-                        $@"{classesRoot}\CLSID\{ShellAssociationRecovery.ExplorerLauncherClsid}",
-                        $@"{backupRoot}\ExplorerLauncherClsid",
-                        bridgeDllPath);
+                    //     unless ConservativeTakeoverMode is requested (in which case rely strictly on
+                    //     standard DelegateExecute + IShellWindows and cleanly unregister any LeafTab-owned override).
+                    if (conservativeMode)
+                    {
+                        RemoveOwnedExplorerLauncherBridgeWithRestore(classesRoot, backupRoot, exePath);
+                    }
+                    else
+                    {
+                        string bridgeDllPath = DeployExplorerBridgeDll(exePath);
+                        ApplyExplorerLauncherBridgeWithBackup(
+                            $@"{classesRoot}\CLSID\{ShellAssociationRecovery.ExplorerLauncherClsid}",
+                            $@"{backupRoot}\ExplorerLauncherClsid",
+                            bridgeDllPath);
+                    }
 
                     // 4. Register login background warm-standby only when operating on real HKCU Classes (never in self-test sandbox)
                     if (string.Equals(classesRoot, DefaultClassesRoot, StringComparison.OrdinalIgnoreCase))
@@ -344,7 +505,9 @@ namespace LeafTab.Services
                         NotifyShellAssociationsChanged();
 
                     NotifyDefaultExplorerChanged(classesRoot);
-                    return (true, "已设为默认资源管理器（已全面接管文件夹、此电脑、Win+E 与 explorer.exe /select；卸载时将自动恢复系统默认）");
+                    return conservativeMode
+                        ? (true, "已设为默认资源管理器（保守模式：仅使用标准 DelegateExecute 与 ShellWindows 接管，未注入 ExplorerLauncher COM 桥接）")
+                        : (true, "已设为默认资源管理器（已全面接管文件夹、此电脑、Win+E 与 explorer.exe /select；卸载时将自动恢复系统默认）");
                 }
                 else
                 {
@@ -365,7 +528,8 @@ namespace LeafTab.Services
             string currentExePath,
             string classesRoot,
             string backupRoot,
-            bool notifyShell)
+            bool notifyShell,
+            bool conservativeMode = false)
         {
             bool repaired = false;
             bool isRealUserClasses = string.Equals(classesRoot, DefaultClassesRoot, StringComparison.OrdinalIgnoreCase);
@@ -422,17 +586,32 @@ namespace LeafTab.Services
                 string expectedFolderCmd = $"\"{effectiveExe}\" \"%V \"";
                 string expectedComCmd = $"\"{effectiveExe}\" --com-server";
 
-                bool bridgeUpToDate = IsDeployedExplorerBridgeUpToDate(classesRoot, effectiveExe);
+                bool bridgeNeedsAction = conservativeMode
+                    ? (ShellAssociationRecovery.OwnsExplorerLauncherBridge(classesRoot, effectiveExe) ||
+                       (!ShellAssociationRecovery.PathsEqual(registeredExe, effectiveExe) &&
+                        ShellAssociationRecovery.OwnsExplorerLauncherBridge(classesRoot, registeredExe)))
+                    : !IsDeployedExplorerBridgeUpToDate(classesRoot, effectiveExe);
 
-                if (!IsDefaultExplorerEnabledCore(classesRoot, effectiveExe) ||
-                    !bridgeUpToDate ||
+                if (!IsDefaultExplorerEnabledCore(classesRoot, effectiveExe, conservativeMode) ||
+                    bridgeNeedsAction ||
                     !string.Equals(curSrv, expectedComCmd, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(curNewWinSrv, expectedComCmd, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(curVerbCmd, expectedFolderCmd, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(curFolderDel, LeafTabExecuteClsidString, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(curNewWinDel, LeafTabNewWindowExecuteClsidString, StringComparison.OrdinalIgnoreCase))
                 {
-                    var res = SetDefaultExplorerEnabledCore(true, effectiveExe, classesRoot, backupRoot, notifyShell: false);
+                    if (conservativeMode && !ShellAssociationRecovery.PathsEqual(registeredExe, effectiveExe))
+                    {
+                        RemoveOwnedExplorerLauncherBridgeWithRestore(classesRoot, backupRoot, registeredExe);
+                    }
+
+                    var res = SetDefaultExplorerEnabledCore(
+                        true,
+                        effectiveExe,
+                        classesRoot,
+                        backupRoot,
+                        notifyShell: false,
+                        conservativeMode: conservativeMode);
                     if (res.Ok)
                         repaired = true;
                 }
@@ -895,6 +1074,95 @@ namespace LeafTab.Services
                 inproc.SetValue(null, bridgeDllPath, RegistryValueKind.String);
                 inproc.SetValue("ThreadingModel", "Apartment", RegistryValueKind.String);
                 inproc.SetValue("LeafTabManaged", "1", RegistryValueKind.String);
+            }
+        }
+
+        private static void RemoveOwnedExplorerLauncherBridgeWithRestore(
+            string classesRoot,
+            string backupRoot,
+            string exePath)
+        {
+            string clsidPath = $@"{classesRoot}\CLSID\{ShellAssociationRecovery.ExplorerLauncherClsid}";
+            string inprocPath = clsidPath + @"\InprocServer32";
+            string backupSlotPath = $@"{backupRoot}\ExplorerLauncherClsid";
+
+            using (RegistryKey? existingInproc = Registry.CurrentUser.OpenSubKey(inprocPath))
+            {
+                if (existingInproc == null ||
+                    !ShellAssociationRecovery.IsOwnedExplorerBridgePath(existingInproc.GetValue(null) as string, exePath))
+                {
+                    return;
+                }
+            }
+
+            using (RegistryKey? bak = Registry.CurrentUser.OpenSubKey(backupSlotPath))
+            {
+                bool captured = bak != null && Convert.ToInt32(bak.GetValue("Captured", 0)) == 1;
+                bool hadPriorInproc = captured && Convert.ToInt32(bak!.GetValue("InprocExisted", 0)) == 1;
+
+                using (RegistryKey? inproc = Registry.CurrentUser.OpenSubKey(inprocPath, writable: true))
+                {
+                    if (inproc != null)
+                    {
+                        if (hadPriorInproc)
+                        {
+                            RestoreBackedUpValue(inproc, bak!, string.Empty, "InprocHadDef", "InprocDef");
+                            RestoreBackedUpValue(inproc, bak!, "ThreadingModel", "InprocHadModel", "InprocModel");
+                        }
+                        else
+                        {
+                            inproc.DeleteValue(string.Empty, throwOnMissingValue: false);
+                            inproc.DeleteValue("ThreadingModel", throwOnMissingValue: false);
+                        }
+                        inproc.DeleteValue("LeafTabManaged", throwOnMissingValue: false);
+                    }
+                }
+                TryDeleteKeyIfEmpty(inprocPath);
+
+                using (RegistryKey? clsidKey = Registry.CurrentUser.OpenSubKey(clsidPath, writable: true))
+                {
+                    if (clsidKey != null)
+                    {
+                        clsidKey.DeleteValue("LeafTabManaged", throwOnMissingValue: false);
+                        if (captured && Convert.ToInt32(bak!.GetValue("KeyExisted", 0)) == 1)
+                        {
+                            RestoreBackedUpValue(clsidKey, bak!, string.Empty, "KeyHadDef", "KeyDef");
+                        }
+                        else
+                        {
+                            string? desc = clsidKey.GetValue(null) as string;
+                            if (desc == "LeafTab Explorer Launcher Bridge")
+                            {
+                                clsidKey.DeleteValue(string.Empty, throwOnMissingValue: false);
+                            }
+                        }
+                    }
+                }
+                TryDeleteKeyIfEmpty(clsidPath);
+            }
+
+            Registry.CurrentUser.DeleteSubKeyTree(backupSlotPath, throwOnMissingSubKey: false);
+        }
+
+        private static void RestoreBackedUpValue(
+            RegistryKey current,
+            RegistryKey backup,
+            string valueName,
+            string hadValueName,
+            string savedValueName)
+        {
+            if (Convert.ToInt32(backup.GetValue(hadValueName, 0)) == 1)
+            {
+                var kind = (RegistryValueKind)Convert.ToInt32(
+                    backup.GetValue(savedValueName + "Kind", (int)RegistryValueKind.String));
+                current.SetValue(
+                    valueName,
+                    backup.GetValue(savedValueName, string.Empty, RegistryValueOptions.DoNotExpandEnvironmentNames),
+                    kind);
+            }
+            else
+            {
+                current.DeleteValue(valueName, throwOnMissingValue: false);
             }
         }
 

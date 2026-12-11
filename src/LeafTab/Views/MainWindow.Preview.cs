@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using LeafTab.Controls;
 using LeafTab.Interop;
@@ -20,7 +21,34 @@ namespace LeafTab.Views
     public partial class MainWindow
     {
         private const int RemotePreviewTimeoutMs = 3500;
+        private const int PreviewSelectionDebounceMs = 70;
+        private const int PreviewLoadingGraceMs = 120;
+        private const int PreviewSidebarEntranceDurationMs = 220;
+        private const double PreviewSidebarEntranceOffsetDip = 24.0;
+        private const int PreviewFadeInDurationMs = 185;
+        private const double PreviewFadeInOffsetDip = 7.0;
+        private const int PreviewLruCacheCapacity = 12;
+
+        private static readonly CubicEase s_previewFadeEase = CreateFrozenPreviewFadeEase();
+
+        private readonly PreviewLruCache _previewCache = new PreviewLruCache(PreviewLruCacheCapacity);
         private bool? _previewMarkdownUserOverrideRaw;
+        private bool _previewTextExpanded;
+        private bool _previewHtmlShowSource;
+        private bool _hasRenderedPreviewVisual;
+        private int _previewSidebarAnimVersion;
+        private int _previewBodyAnimVersion;
+
+        internal PreviewLruCache PreviewCache => _previewCache;
+
+        private void ClearPreviewCache() => _previewCache.Clear();
+
+        private static CubicEase CreateFrozenPreviewFadeEase()
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            ease.Freeze();
+            return ease;
+        }
 
         private void PreviewPaneButton_Click(object sender, RoutedEventArgs e)
         {
@@ -39,18 +67,36 @@ namespace LeafTab.Views
 
         private void PreviewRawToggleButton_Click(object sender, RoutedEventArgs e)
         {
-            bool currentlyRaw = _previewMarkdownUserOverrideRaw
-                ?? (_previewMarkdownRawMode || (_currentPreviewData?.MarkdownAutoRawFallback ?? false));
-            bool nextRaw = !currentlyRaw;
-            _previewMarkdownUserOverrideRaw = nextRaw;
-            if (_currentPreviewData?.MarkdownAutoRawFallback != true)
+            FilePreviewData? current = _currentPreviewData;
+            if (current != null)
             {
-                _previewMarkdownRawMode = nextRaw;
-            }
+                switch (current.Kind)
+                {
+                    case FilePreviewKind.Markdown:
+                        bool currentlyRaw = _previewMarkdownUserOverrideRaw
+                            ?? (_previewMarkdownRawMode || current.MarkdownAutoRawFallback);
+                        bool nextRaw = !currentlyRaw;
+                        _previewMarkdownUserOverrideRaw = nextRaw;
+                        if (!current.MarkdownAutoRawFallback)
+                        {
+                            _previewMarkdownRawMode = nextRaw;
+                        }
+                        RenderLoadedPreviewDataCore(current, current.HeaderIcon ?? PreviewHeaderIcon.Source, animateFadeIn: false);
+                        break;
 
-            if (_currentPreviewData != null && _currentPreviewData.Kind == FilePreviewKind.Markdown)
-            {
-                RenderLoadedPreviewData(_currentPreviewData, _currentPreviewData.HeaderIcon ?? PreviewHeaderIcon.Source);
+                    case FilePreviewKind.HtmlSummary:
+                        _previewHtmlShowSource = !_previewHtmlShowSource;
+                        RenderLoadedPreviewDataCore(current, current.HeaderIcon ?? PreviewHeaderIcon.Source, animateFadeIn: false);
+                        break;
+
+                    case FilePreviewKind.Text:
+                        if (current.CanExpandTextPreview)
+                        {
+                            _previewTextExpanded = !_previewTextExpanded;
+                            RenderLoadedPreviewDataCore(current, current.HeaderIcon ?? PreviewHeaderIcon.Source, animateFadeIn: false);
+                        }
+                        break;
+                }
             }
             RestoreNativeFocusFromPreviewChrome(force: true);
         }
@@ -152,6 +198,8 @@ namespace LeafTab.Views
 
         private void ApplyPreviewPaneLayout()
         {
+            bool wasSidebarVisible = PreviewSidebarBorder.Visibility == Visibility.Visible;
+
             if (_showPreviewPane)
             {
                 PreviewGridSplitter.Visibility = Visibility.Visible;
@@ -168,6 +216,9 @@ namespace LeafTab.Views
             }
             else
             {
+                _previewSidebarAnimVersion++;
+                ResetPreviewElementMotion(PreviewSidebarBorder);
+
                 CancelPendingPreviewLoad();
                 _lastPreviewSelectionKey = string.Empty;
                 ClearPreviewBodyContent();
@@ -184,10 +235,66 @@ namespace LeafTab.Views
             ContentSurfaceGrid.UpdateLayout();
             _selectedTab?.BrowserHost.SyncBrowserRect();
 
+            if (_isLoadedCompleted &&
+                _showPreviewPane &&
+                !wasSidebarVisible &&
+                !_skipSessionPersistence &&
+                TabDragWin32Helper.AreClientAreaAnimationsEnabled())
+            {
+                AnimatePreviewSidebarEntrance();
+            }
+
             if (_showPreviewPane && _selectedTab != null)
             {
                 UpdateCommandBarAndStatus(computeBytes: true);
             }
+        }
+
+        private static void ResetPreviewElementMotion(UIElement element)
+        {
+            element.BeginAnimation(UIElement.OpacityProperty, null);
+            element.Opacity = 1.0;
+
+            if (element.RenderTransform is TranslateTransform existing && !existing.IsFrozen)
+            {
+                existing.BeginAnimation(TranslateTransform.XProperty, null);
+                existing.BeginAnimation(TranslateTransform.YProperty, null);
+                existing.X = 0.0;
+                existing.Y = 0.0;
+            }
+
+            element.RenderTransform = null;
+        }
+
+        private void AnimatePreviewSidebarEntrance()
+        {
+            int animVersion = ++_previewSidebarAnimVersion;
+            ResetPreviewElementMotion(PreviewSidebarBorder);
+
+            var translate = new TranslateTransform(0.0, 0.0);
+            PreviewSidebarBorder.RenderTransform = translate;
+
+            var duration = TimeSpan.FromMilliseconds(PreviewSidebarEntranceDurationMs);
+            var fadeAnim = new DoubleAnimation(0.0, 1.0, duration)
+            {
+                EasingFunction = s_previewFadeEase,
+                FillBehavior = FillBehavior.Stop
+            };
+            var slideAnim = new DoubleAnimation(PreviewSidebarEntranceOffsetDip, 0.0, duration)
+            {
+                EasingFunction = s_previewFadeEase,
+                FillBehavior = FillBehavior.Stop
+            };
+            slideAnim.Completed += (_, _) =>
+            {
+                if (animVersion == _previewSidebarAnimVersion)
+                {
+                    PreviewSidebarBorder.RenderTransform = null;
+                }
+            };
+
+            PreviewSidebarBorder.BeginAnimation(UIElement.OpacityProperty, fadeAnim, HandoffBehavior.SnapshotAndReplace);
+            translate.BeginAnimation(TranslateTransform.XProperty, slideAnim, HandoffBehavior.SnapshotAndReplace);
         }
 
         private void CancelPendingPreviewLoad()
@@ -197,14 +304,42 @@ namespace LeafTab.Views
             _previewLoadCts = null;
             if (active != null)
             {
-                // 仅触发取消而不在此提前 Dispose，由 LoadAndRenderSingleItemPreviewAsync 统一负责生命周期释放
+                // 仅触发取消而不在此提前 Dispose，由 LoadAndRenderSingleItemPreviewCoreAsync 统一负责生命周期释放
                 try { active.Cancel(); } catch { }
             }
+
+            if (_isClosingWindow)
+            {
+                _previewCache.Clear();
+            }
+        }
+
+        private void SetPreviewTextBoxContent(string? text)
+        {
+            PreviewTextBox.IsUndoEnabled = false;
+            PreviewTextBox.Text = text ?? string.Empty;
+            PreviewTextBox.ScrollToHome();
+        }
+
+        private void RevokeCurrentPreviewActionsForTransition()
+        {
+            _currentPreviewData = null;
+            PreviewOpenDefaultButton.Visibility = Visibility.Collapsed;
+            PreviewRawToggleButton.Visibility = Visibility.Collapsed;
+        }
+
+        private void ShowPreviewLoadingPlaceholder(string? displayName)
+        {
+            ClearPreviewBodyContent();
+            PreviewHeaderTitle.Text = string.IsNullOrWhiteSpace(displayName) ? "预览" : displayName!;
+            PreviewHeaderSubtitle.Text = string.Empty;
+            PreviewEmptyText.Text = "正在加载预览…";
         }
 
         private void ClearPreviewBodyContent()
         {
             _currentPreviewData = null;
+            _hasRenderedPreviewVisual = false;
             PreviewHeaderIcon.Source = null;
             PreviewHeaderTitle.Text = "预览";
             PreviewHeaderSubtitle.Text = "未选择任何项目";
@@ -212,18 +347,19 @@ namespace LeafTab.Views
             PreviewNoticeBanner.Visibility = Visibility.Collapsed;
             PreviewNoticeText.Text = string.Empty;
             PreviewDocumentViewer.Document = null;
-            PreviewTextBox.Text = string.Empty;
+            SetPreviewTextBoxContent(string.Empty);
             PreviewImageControl.Source = null;
             PreviewCardIcon.Source = null;
             PreviewMetadataRowsPanel.Children.Clear();
             PreviewCardNote.Text = string.Empty;
             PreviewCardNote.Visibility = Visibility.Collapsed;
+            PreviewOpenDefaultButton.Content = "用默认程序打开";
             PreviewOpenDefaultButton.Visibility = Visibility.Collapsed;
             PreviewEmptyText.Text = "选择一个文件以预览内容";
-            ShowPreviewBodyElement(PreviewEmptyPanel);
+            ShowPreviewBodyElement(PreviewEmptyPanel, animateFadeIn: false);
         }
 
-        private void ShowPreviewBodyElement(UIElement activeElement)
+        private void ShowPreviewBodyElement(UIElement activeElement, bool animateFadeIn = false)
         {
             bool hadPreviewTextFocus = PreviewTextBox.IsKeyboardFocusWithin || PreviewDocumentViewer.IsKeyboardFocusWithin;
             PreviewEmptyPanel.Visibility = ReferenceEquals(activeElement, PreviewEmptyPanel) ? Visibility.Visible : Visibility.Collapsed;
@@ -231,6 +367,43 @@ namespace LeafTab.Views
             PreviewTextBox.Visibility = ReferenceEquals(activeElement, PreviewTextBox) ? Visibility.Visible : Visibility.Collapsed;
             PreviewImagePanel.Visibility = ReferenceEquals(activeElement, PreviewImagePanel) ? Visibility.Visible : Visibility.Collapsed;
             PreviewMetadataScroll.Visibility = ReferenceEquals(activeElement, PreviewMetadataScroll) ? Visibility.Visible : Visibility.Collapsed;
+
+            int revealVersion = ++_previewBodyAnimVersion;
+            ResetPreviewElementMotion(activeElement);
+
+            if (animateFadeIn && !_skipSessionPersistence && TabDragWin32Helper.AreClientAreaAnimationsEnabled())
+            {
+                var translate = new TranslateTransform(0.0, 0.0);
+                activeElement.RenderTransform = translate;
+
+                var duration = TimeSpan.FromMilliseconds(PreviewFadeInDurationMs);
+                var fade = new DoubleAnimation
+                {
+                    From = 0.0,
+                    To = 1.0,
+                    Duration = duration,
+                    EasingFunction = s_previewFadeEase,
+                    FillBehavior = FillBehavior.Stop
+                };
+                var slide = new DoubleAnimation
+                {
+                    From = PreviewFadeInOffsetDip,
+                    To = 0.0,
+                    Duration = duration,
+                    EasingFunction = s_previewFadeEase,
+                    FillBehavior = FillBehavior.Stop
+                };
+                slide.Completed += (_, _) =>
+                {
+                    if (revealVersion == _previewBodyAnimVersion)
+                    {
+                        activeElement.RenderTransform = null;
+                    }
+                };
+
+                activeElement.BeginAnimation(UIElement.OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
+                translate.BeginAnimation(TranslateTransform.YProperty, slide, HandoffBehavior.SnapshotAndReplace);
+            }
 
             if (hadPreviewTextFocus &&
                 !(_selectedTab?.BrowserHost.IsNativeFocusInside() ?? false) &&
@@ -273,17 +446,20 @@ namespace LeafTab.Views
 
             _lastPreviewSelectionKey = key;
             _previewMarkdownUserOverrideRaw = null;
+            _previewTextExpanded = false;
+            _previewHtmlShowSource = false;
             CancelPendingPreviewLoad();
-            ClearPreviewBodyContent();
 
             if (sel.SelectedItems <= 0)
             {
+                ClearPreviewBodyContent();
                 PreviewHeaderIcon.Source = _selectedTab?.Icon;
                 return;
             }
 
             if (sel.SelectedItems > 1)
             {
+                ClearPreviewBodyContent();
                 PreviewHeaderTitle.Text = $"已选择 {sel.SelectedItems} 个项目";
                 PreviewHeaderSubtitle.Text = sel.HasSizedFileSelection
                     ? $"总大小 {PidlManager.FormatByteSize(sel.SelectedSizeBytes)}"
@@ -294,23 +470,35 @@ namespace LeafTab.Views
                 return;
             }
 
-            PreviewHeaderTitle.Text = single.DisplayName ?? "预览";
-            PreviewHeaderSubtitle.Text = string.Empty;
-            PreviewEmptyText.Text = "正在加载预览…";
+            // Revoke stale file data & action buttons immediately while keeping the prior preview body visible
+            // during the 120 ms anti-flicker grace window so fast local/cached switches never flash empty.
+            RevokeCurrentPreviewActionsForTransition();
+            if (!_hasRenderedPreviewVisual)
+            {
+                PreviewHeaderTitle.Text = single.DisplayName ?? "预览";
+                PreviewHeaderSubtitle.Text = string.Empty;
+            }
+
             int requestVersion = _previewRequestVersion;
             var cts = new CancellationTokenSource();
             _previewLoadCts = cts;
-            _ = LoadAndRenderSingleItemPreviewAsync(
+            _ = LoadAndRenderSingleItemPreviewCoreAsync(
                 single.FileSystemPath,
                 single.DisplayName,
                 single.IsFolder,
                 requestVersion,
                 cts,
                 token => FilePreviewService.LoadPreviewAsync(
-                    single.FileSystemPath, single.DisplayName, single.IsFolder, cancellationToken: token));
+                    single.FileSystemPath, single.DisplayName, single.IsFolder, cancellationToken: token),
+                RemotePreviewTimeoutMs,
+                debounceMs: PreviewSelectionDebounceMs,
+                loadingGraceMs: PreviewLoadingGraceMs,
+                useCache: true,
+                yieldBeforeRender: true,
+                animateFadeIn: true);
         }
 
-        internal async Task LoadAndRenderSingleItemPreviewAsync(
+        internal Task LoadAndRenderSingleItemPreviewAsync(
             string? filePath,
             string? displayName,
             bool isFolder,
@@ -319,16 +507,161 @@ namespace LeafTab.Views
             Func<CancellationToken, Task<FilePreviewData>> readPreview,
             int remoteTimeoutMs = RemotePreviewTimeoutMs)
         {
-            CancellationToken selectionToken = selectionCts.Token;
-            CancellationTokenSource? readCts = null;
-            Task<FilePreviewData>? loadTask = null;
+            return LoadAndRenderSingleItemPreviewCoreAsync(
+                filePath,
+                displayName,
+                isFolder,
+                requestVersion,
+                selectionCts,
+                readPreview,
+                remoteTimeoutMs,
+                debounceMs: 0,
+                loadingGraceMs: 0,
+                useCache: false,
+                yieldBeforeRender: false,
+                animateFadeIn: false);
+        }
+
+        internal async Task<FilePreviewData> LoadPreviewWithCacheAsync(
+            string? filePath,
+            string? displayName,
+            bool isFolder,
+            Func<CancellationToken, Task<FilePreviewData>> loader,
+            CancellationToken cancellationToken)
+        {
+            bool canCache = !isFolder && !string.IsNullOrWhiteSpace(filePath) && !IsRemoteNetworkPath(filePath);
+            long stampTicks = 0;
+            long stampLength = 0;
+            bool hasStamp = false;
+
+            if (canCache)
+            {
+                (hasStamp, stampTicks, stampLength) = await Task.Run(() =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    bool ok = FilePreviewService.TryReadLocalFileStamp(filePath, out long ticks, out long len);
+                    return (ok, ticks, len);
+                }, cancellationToken).ConfigureAwait(false);
+
+                if (hasStamp &&
+                    _previewCache.TryGetByFileStamp(filePath!, stampTicks, stampLength, out FilePreviewData? cached) &&
+                    cached != null)
+                {
+                    return cached;
+                }
+            }
+
+            FilePreviewData loaded = await loader(cancellationToken).ConfigureAwait(false);
+
+            if (canCache && loaded != null && IsCacheablePreviewResult(loaded))
+            {
+                long storeTicks = loaded.HasFileStamp ? loaded.FileLastWriteTimeUtcTicks : stampTicks;
+                long storeLength = loaded.HasFileStamp ? loaded.TotalFileBytes : stampLength;
+                if (loaded.HasFileStamp || hasStamp)
+                {
+                    var cacheKey = new FilePreviewCacheKey(filePath!, storeTicks, storeLength, loaded.Kind);
+                    _previewCache.Put(cacheKey, loaded);
+                }
+            }
+
+            return loaded!;
+        }
+
+        private static bool IsCacheablePreviewResult(FilePreviewData data)
+        {
+            if (data == null || data.IsDirectory)
+                return false;
+
+            if (data.Kind == FilePreviewKind.Empty || data.Kind == FilePreviewKind.MultiSelection)
+                return false;
+
+            if (data.HasFileStamp)
+                return true;
+
+            return data.CanOpenWithDefaultApp || string.IsNullOrEmpty(data.StatusMessage);
+        }
+
+        private async Task RunPreviewLoadingGracePeriodAsync(
+            int requestVersion,
+            string? displayName,
+            int loadingGraceMs,
+            CancellationToken graceToken,
+            Func<bool> isLoadFinished)
+        {
             try
             {
+                await Task.Delay(loadingGraceMs, graceToken).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            if (isLoadFinished() ||
+                _isClosingWindow ||
+                !_showPreviewPane ||
+                requestVersion != _previewRequestVersion ||
+                graceToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            ShowPreviewLoadingPlaceholder(displayName);
+        }
+
+        private async Task LoadAndRenderSingleItemPreviewCoreAsync(
+            string? filePath,
+            string? displayName,
+            bool isFolder,
+            int requestVersion,
+            CancellationTokenSource selectionCts,
+            Func<CancellationToken, Task<FilePreviewData>> readPreview,
+            int remoteTimeoutMs,
+            int debounceMs,
+            int loadingGraceMs,
+            bool useCache,
+            bool yieldBeforeRender,
+            bool animateFadeIn)
+        {
+            CancellationToken selectionToken = selectionCts.Token;
+            CancellationTokenSource? graceCts = null;
+            CancellationTokenSource? readCts = null;
+            Task<FilePreviewData>? loadTask = null;
+            bool loadFinished = false;
+            try
+            {
+                if (loadingGraceMs > 0)
+                {
+                    graceCts = CancellationTokenSource.CreateLinkedTokenSource(selectionToken);
+                    CancellationToken graceToken = graceCts.Token;
+                    _ = RunPreviewLoadingGracePeriodAsync(
+                        requestVersion,
+                        displayName,
+                        loadingGraceMs,
+                        graceToken,
+                        () => loadFinished);
+                }
+
+                if (debounceMs > 0)
+                {
+                    await Task.Delay(debounceMs, selectionToken).ConfigureAwait(true);
+                    if (_isClosingWindow || !_showPreviewPane || requestVersion != _previewRequestVersion || selectionToken.IsCancellationRequested)
+                        return;
+                }
+
+                Func<CancellationToken, Task<FilePreviewData>> effectiveRead = useCache
+                    ? (token => LoadPreviewWithCacheAsync(filePath, displayName, isFolder, readPreview, token))
+                    : readPreview;
+
                 FilePreviewData data;
                 if (IsRemoteNetworkPath(filePath))
                 {
                     readCts = CancellationTokenSource.CreateLinkedTokenSource(selectionToken);
-                    loadTask = readPreview(readCts.Token);
+                    loadTask = effectiveRead(readCts.Token);
                     using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(selectionToken);
                     Task completed = await Task.WhenAny(
                         loadTask,
@@ -348,20 +681,39 @@ namespace LeafTab.Views
                 }
                 else
                 {
-                    data = await readPreview(selectionToken).ConfigureAwait(true);
+                    data = await effectiveRead(selectionToken).ConfigureAwait(true);
+                }
+
+                loadFinished = true;
+                if (graceCts != null)
+                {
+                    try { graceCts.Cancel(); } catch { }
                 }
 
                 if (_isClosingWindow || !_showPreviewPane || requestVersion != _previewRequestVersion || selectionToken.IsCancellationRequested)
                     return;
 
+                if (yieldBeforeRender && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                {
+                    await Dispatcher.Yield(DispatcherPriority.Background);
+                    if (_isClosingWindow || !_showPreviewPane || requestVersion != _previewRequestVersion || selectionToken.IsCancellationRequested)
+                        return;
+                }
+
                 _currentPreviewData = data;
-                RenderLoadedPreviewData(data, data.HeaderIcon);
+                RenderLoadedPreviewDataCore(data, data.HeaderIcon, animateFadeIn);
             }
             catch (OperationCanceledException)
             {
             }
             catch (Exception ex)
             {
+                loadFinished = true;
+                if (graceCts != null)
+                {
+                    try { graceCts.Cancel(); } catch { }
+                }
+
                 if (_isClosingWindow || !_showPreviewPane || requestVersion != _previewRequestVersion || selectionToken.IsCancellationRequested) return;
                 DiagnosticLog.Write("preview-load-failed", ex);
                 ClearPreviewBodyContent();
@@ -371,6 +723,13 @@ namespace LeafTab.Views
             }
             finally
             {
+                loadFinished = true;
+                if (graceCts != null)
+                {
+                    try { graceCts.Cancel(); } catch { }
+                    graceCts.Dispose();
+                }
+
                 if (ReferenceEquals(_previewLoadCts, selectionCts))
                     _previewLoadCts = null;
                 selectionCts.Dispose();
@@ -429,6 +788,12 @@ namespace LeafTab.Views
 
         private void RenderLoadedPreviewData(FilePreviewData data, ImageSource? largeIcon)
         {
+            RenderLoadedPreviewDataCore(data, largeIcon, animateFadeIn: false);
+        }
+
+        private void RenderLoadedPreviewDataCore(FilePreviewData data, ImageSource? largeIcon, bool animateFadeIn)
+        {
+            _hasRenderedPreviewVisual = true;
             PreviewHeaderIcon.Source = largeIcon ?? _selectedTab?.Icon;
             PreviewHeaderTitle.Text = data.Title;
             PreviewHeaderSubtitle.Text = data.Subtitle;
@@ -437,16 +802,71 @@ namespace LeafTab.Views
                 (_previewMarkdownUserOverrideRaw ?? (_previewMarkdownRawMode || data.MarkdownAutoRawFallback));
 
             string notice = string.Empty;
-            if (data.IsTruncated)
+            string longLineNote = $"单行超过 {FilePreviewService.MaxPreviewDisplayLineLength} 字符已自动截断以防卡顿";
+            void AppendNotice(string part)
             {
-                notice = $"文件较大（{PidlManager.FormatByteSize((ulong)Math.Max(0, data.TotalFileBytes))}），仅展示前 96 KB 预览内容";
+                if (string.IsNullOrEmpty(part))
+                    return;
+                notice = string.IsNullOrEmpty(notice) ? part : $"{notice}；{part}";
             }
-            if (data.Kind == FilePreviewKind.Markdown && !string.IsNullOrWhiteSpace(data.MarkdownComplexityNotice))
+
+            switch (data.Kind)
             {
-                string mdNote = markdownUseRaw
-                    ? data.MarkdownComplexityNotice
-                    : $"文档结构较密集，当前仅渲染前部节选排版（点击「源码」可查看完整预览文本）";
-                notice = string.IsNullOrEmpty(notice) ? mdNote : $"{notice}；{mdNote}";
+                case FilePreviewKind.HtmlSummary:
+                    if (_previewHtmlShowSource)
+                    {
+                        if (data.IsTruncated)
+                        {
+                            AppendNotice($"网页文件较大（{PidlManager.FormatByteSize((ulong)Math.Max(0, data.TotalFileBytes))}），仅展示前 96 KB 源码预览");
+                        }
+                        if (data.HasLongLineTruncation)
+                        {
+                            AppendNotice(longLineNote);
+                        }
+                    }
+                    break;
+
+                case FilePreviewKind.Text:
+                    if (!_previewTextExpanded && data.CanExpandTextPreview)
+                    {
+                        AppendNotice(data.IsTruncated
+                            ? $"文件较大（{PidlManager.FormatByteSize((ulong)Math.Max(0, data.TotalFileBytes))}），当前仅快速展示前部节选（点击「完整预览」可查看前 96 KB）"
+                            : $"文本较长（共 {data.TotalDisplayLines} 行），当前仅快速展示前部节选（点击「完整预览」可展开全部内容）");
+                    }
+                    else if (data.IsTruncated)
+                    {
+                        AppendNotice($"文件较大（{PidlManager.FormatByteSize((ulong)Math.Max(0, data.TotalFileBytes))}），仅展示前 96 KB 预览内容");
+                    }
+
+                    if (data.HasLongLineTruncation)
+                    {
+                        AppendNotice(longLineNote);
+                    }
+                    break;
+
+                case FilePreviewKind.Markdown:
+                    if (data.IsTruncated)
+                    {
+                        AppendNotice($"文件较大（{PidlManager.FormatByteSize((ulong)Math.Max(0, data.TotalFileBytes))}），仅展示前 96 KB 预览内容");
+                    }
+                    if (!string.IsNullOrWhiteSpace(data.MarkdownComplexityNotice))
+                    {
+                        AppendNotice(markdownUseRaw
+                            ? data.MarkdownComplexityNotice
+                            : "文档结构较密集，当前仅渲染前部节选排版（点击「源码」可查看完整预览文本）");
+                    }
+                    if (markdownUseRaw && data.HasLongLineTruncation)
+                    {
+                        AppendNotice(longLineNote);
+                    }
+                    break;
+
+                default:
+                    if (data.IsTruncated)
+                    {
+                        AppendNotice($"文件较大（{PidlManager.FormatByteSize((ulong)Math.Max(0, data.TotalFileBytes))}），仅展示前 96 KB 预览内容");
+                    }
+                    break;
             }
 
             if (!string.IsNullOrEmpty(notice))
@@ -466,13 +886,13 @@ namespace LeafTab.Views
                     PreviewImageControl.Source = null;
                     PreviewRawToggleButton.Visibility = Visibility.Visible;
                     PreviewRawToggleButton.Content = markdownUseRaw ? "渲染" : "源码";
+                    PreviewRawToggleButton.ToolTip = "切换 Markdown 渲染 / 原始文本";
 
                     if (markdownUseRaw)
                     {
                         PreviewDocumentViewer.Document = null;
-                        PreviewTextBox.Text = data.TextContent;
-                        PreviewTextBox.ScrollToHome();
-                        ShowPreviewBodyElement(PreviewTextBox);
+                        SetPreviewTextBoxContent(data.GetDisplayText(expanded: true));
+                        ShowPreviewBodyElement(PreviewTextBox, animateFadeIn);
                     }
                     else
                     {
@@ -481,42 +901,69 @@ namespace LeafTab.Views
                             MarkdownParsedDocument parsed = data.ParsedMarkdown
                                 ?? FilePreviewService.ParseMarkdownStructure(data.TextContent);
                             PreviewDocumentViewer.Document = FilePreviewService.BuildMarkdownDocument(parsed, OpenSafePreviewUri);
-                            ShowPreviewBodyElement(PreviewDocumentViewer);
+                            ShowPreviewBodyElement(PreviewDocumentViewer, animateFadeIn);
                         }
                         catch
                         {
                             PreviewDocumentViewer.Document = null;
-                            PreviewTextBox.Text = data.TextContent;
-                            PreviewTextBox.ScrollToHome();
-                            ShowPreviewBodyElement(PreviewTextBox);
+                            SetPreviewTextBoxContent(data.GetDisplayText(expanded: true));
+                            ShowPreviewBodyElement(PreviewTextBox, animateFadeIn);
                         }
                     }
                     break;
 
                 case FilePreviewKind.Text:
                     PreviewImageControl.Source = null;
-                    PreviewRawToggleButton.Visibility = Visibility.Collapsed;
                     PreviewDocumentViewer.Document = null;
-                    PreviewTextBox.Text = data.TextContent;
-                    PreviewTextBox.ScrollToHome();
-                    ShowPreviewBodyElement(PreviewTextBox);
+                    if (data.CanExpandTextPreview)
+                    {
+                        PreviewRawToggleButton.Visibility = Visibility.Visible;
+                        PreviewRawToggleButton.Content = _previewTextExpanded ? "精简预览" : "完整预览";
+                        PreviewRawToggleButton.ToolTip = _previewTextExpanded ? "切换回快速精简预览" : "展开查看前 96 KB 完整预览";
+                    }
+                    else
+                    {
+                        PreviewRawToggleButton.Visibility = Visibility.Collapsed;
+                    }
+                    SetPreviewTextBoxContent(data.GetDisplayText(expanded: _previewTextExpanded));
+                    ShowPreviewBodyElement(PreviewTextBox, animateFadeIn);
+                    break;
+
+                case FilePreviewKind.HtmlSummary:
+                    PreviewImageControl.Source = null;
+                    PreviewDocumentViewer.Document = null;
+                    PreviewRawToggleButton.Visibility = Visibility.Visible;
+                    PreviewRawToggleButton.Content = _previewHtmlShowSource ? "摘要" : "源码";
+                    PreviewRawToggleButton.ToolTip = "切换网页摘要 / 安全源码预览";
+
+                    if (_previewHtmlShowSource)
+                    {
+                        SetPreviewTextBoxContent(data.GetDisplayText(expanded: true));
+                        ShowPreviewBodyElement(PreviewTextBox, animateFadeIn);
+                    }
+                    else
+                    {
+                        SetPreviewTextBoxContent(string.Empty);
+                        PopulatePreviewMetadataCard(data, largeIcon);
+                        ShowPreviewBodyElement(PreviewMetadataScroll, animateFadeIn);
+                    }
                     break;
 
                 case FilePreviewKind.Image:
                     PreviewRawToggleButton.Visibility = Visibility.Collapsed;
                     PreviewDocumentViewer.Document = null;
-                    PreviewTextBox.Text = string.Empty;
+                    SetPreviewTextBoxContent(string.Empty);
                     PreviewImageControl.Source = data.Image;
-                    ShowPreviewBodyElement(PreviewImagePanel);
+                    ShowPreviewBodyElement(PreviewImagePanel, animateFadeIn);
                     break;
 
                 default:
                     PreviewImageControl.Source = null;
                     PreviewRawToggleButton.Visibility = Visibility.Collapsed;
                     PreviewDocumentViewer.Document = null;
-                    PreviewTextBox.Text = string.Empty;
+                    SetPreviewTextBoxContent(string.Empty);
                     PopulatePreviewMetadataCard(data, largeIcon);
-                    ShowPreviewBodyElement(PreviewMetadataScroll);
+                    ShowPreviewBodyElement(PreviewMetadataScroll, animateFadeIn);
                     break;
             }
         }
@@ -576,6 +1023,9 @@ namespace LeafTab.Views
                 PreviewCardNote.Visibility = Visibility.Collapsed;
             }
 
+            PreviewOpenDefaultButton.Content = string.IsNullOrWhiteSpace(data.OpenDefaultActionLabel)
+                ? "用默认程序打开"
+                : data.OpenDefaultActionLabel;
             PreviewOpenDefaultButton.Visibility = data.CanOpenWithDefaultApp ? Visibility.Visible : Visibility.Collapsed;
             PreviewMetadataScroll.ScrollToTop();
         }

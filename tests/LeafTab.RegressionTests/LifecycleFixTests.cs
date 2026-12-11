@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
@@ -8,8 +11,14 @@ using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using LeafTab.Controls;
 using LeafTab.Interop;
+using LeafTab.Models;
 using LeafTab.Services;
+using LeafTab.Views;
 using Microsoft.Win32;
 
 namespace LeafTab.RegressionTests
@@ -175,6 +184,139 @@ namespace LeafTab.RegressionTests
                 using var restored = Registry.CurrentUser.OpenSubKey(shell);
                 Check(restored!.GetValueKind("") == RegistryValueKind.ExpandString);
                 Check((string)restored.GetValue("", "", RegistryValueOptions.DoNotExpandEnvironmentNames) == "%LEAFTAB_TEST_VERB%");
+            }));
+            Test("ActivateTab shows new tab before hiding old tab and updates selected state cleanly", () => WithReviewWindow(win =>
+            {
+                IntPtr pA = PidlManager.TryParseLocalOrShellFast(MakeDirectory("activate-order-a"));
+                IntPtr pB = PidlManager.TryParseLocalOrShellFast(MakeDirectory("activate-order-b"));
+                try
+                {
+                    ExplorerTabItem tabA = win.AddNewTab(pA, activate: true, animateOpen: false);
+                    ExplorerTabItem tabB = win.AddNewTab(pB, activate: false, animateOpen: false);
+
+                    Check(ReferenceEquals(win.SelectedTab, tabA) && tabA.IsSelected && !tabB.IsSelected);
+                    Check(tabA.BrowserHost.Visibility == Visibility.Visible && tabB.BrowserHost.Visibility == Visibility.Hidden);
+
+                    var visOrder = new List<string>();
+                    var selOrder = new List<string>();
+                    var visDesc = DependencyPropertyDescriptor.FromProperty(UIElement.VisibilityProperty, typeof(ExplorerBrowserHost));
+                    Check(visDesc != null, "Expected Visibility DependencyPropertyDescriptor.");
+
+                    EventHandler onVisA = (_, _) => visOrder.Add("A:" + tabA.BrowserHost.Visibility);
+                    EventHandler onVisB = (_, _) => visOrder.Add("B:" + tabB.BrowserHost.Visibility);
+                    PropertyChangedEventHandler onSelA = (_, e) => { if (e.PropertyName == nameof(ExplorerTabItem.IsSelected)) selOrder.Add("A:" + tabA.IsSelected); };
+                    PropertyChangedEventHandler onSelB = (_, e) => { if (e.PropertyName == nameof(ExplorerTabItem.IsSelected)) selOrder.Add("B:" + tabB.IsSelected); };
+
+                    visDesc!.AddValueChanged(tabA.BrowserHost, onVisA);
+                    visDesc.AddValueChanged(tabB.BrowserHost, onVisB);
+                    tabA.PropertyChanged += onSelA;
+                    tabB.PropertyChanged += onSelB;
+                    try
+                    {
+                        win.ActivateTab(tabB, focusNativeView: false);
+                    }
+                    finally
+                    {
+                        visDesc.RemoveValueChanged(tabA.BrowserHost, onVisA);
+                        visDesc.RemoveValueChanged(tabB.BrowserHost, onVisB);
+                        tabA.PropertyChanged -= onSelA;
+                        tabB.PropertyChanged -= onSelB;
+                    }
+
+                    Check(ReferenceEquals(win.SelectedTab, tabB) && tabB.IsSelected && !tabA.IsSelected);
+                    Check(tabB.BrowserHost.Visibility == Visibility.Visible && tabA.BrowserHost.Visibility == Visibility.Hidden);
+
+                    int idxBVisible = visOrder.IndexOf("B:Visible");
+                    int idxAHidden = visOrder.IndexOf("A:Hidden");
+                    Check(idxBVisible >= 0 && idxAHidden > idxBVisible,
+                        $"Expected new tab to become Visible before old tab becomes Hidden; observed: {string.Join(", ", visOrder)}");
+
+                    int idxBSelected = selOrder.IndexOf("B:True");
+                    int idxAUnselected = selOrder.IndexOf("A:False");
+                    Check(idxBSelected >= 0 && idxAUnselected > idxBSelected,
+                        $"Expected new tab IsSelected=True before old tab IsSelected=False; observed: {string.Join(", ", selOrder)}");
+
+                    var statusTimer = (DispatcherTimer)WindowField("_statusRefreshTimer").GetValue(win)!;
+                    Check(statusTimer.Interval == TimeSpan.FromMilliseconds(1000),
+                        $"Expected fallback status timer interval 1000ms, got {statusTimer.Interval.TotalMilliseconds}ms.");
+                    var previewBox = (TextBox)win.FindName("PreviewTextBox");
+                    Check(!previewBox.IsUndoEnabled, "PreviewTextBox must disable undo buffer allocation.");
+                }
+                finally
+                {
+                    PidlManager.Free(ref pA);
+                    PidlManager.Free(ref pB);
+                }
+            }));
+            Test("Breadcrumb slide helper suppresses tab switch and back/up while allowing same-tab drill-down", () =>
+            {
+                Guid tab1 = Guid.NewGuid();
+                Guid tab2 = Guid.NewGuid();
+
+                // Same-tab forward drill-down (depth increases) -> animate
+                Check(MainWindow.ShouldAnimateBreadcrumbSlide(true, tab1, 2, "t1:C:\\", tab1, 3, "t1:C:\\Users"));
+                // Initial render -> suppress
+                Check(!MainWindow.ShouldAnimateBreadcrumbSlide(true, null, 0, string.Empty, tab1, 1, "t1:此电脑"));
+                // Tab switch -> suppress (both via allowSlideAnimation=false and via mismatched tab ID)
+                Check(!MainWindow.ShouldAnimateBreadcrumbSlide(false, tab1, 2, "t1:C:\\", tab2, 4, "t2:C:\\Users\\A\\B"));
+                Check(!MainWindow.ShouldAnimateBreadcrumbSlide(true, tab1, 2, "t1:C:\\", tab2, 4, "t2:C:\\Users\\A\\B"));
+                // Going Back/Up on same tab -> suppress
+                Check(!MainWindow.ShouldAnimateBreadcrumbSlide(true, tab1, 3, "t1:C:\\Users", tab1, 2, "t1:C:\\"));
+                Check(!MainWindow.ShouldAnimateBreadcrumbSlide(false, tab1, 2, "t1:D:\\", tab1, 4, "t1:C:\\Users\\A\\B"));
+                // Sibling navigation (same depth) or identical path -> suppress
+                Check(!MainWindow.ShouldAnimateBreadcrumbSlide(true, tab1, 3, "t1:C:\\Users", tab1, 3, "t1:C:\\Windows"));
+                Check(!MainWindow.ShouldAnimateBreadcrumbSlide(true, tab1, 2, "t1:C:\\", tab1, 3, "t1:C:\\"));
+            });
+            Test("CloseTab cleanly detaches, activates neighbor, and prevents double-close", () => WithReviewWindow(win =>
+            {
+                IntPtr p1 = PidlManager.TryParseLocalOrShellFast(MakeDirectory("close-tab-1"));
+                IntPtr p2 = PidlManager.TryParseLocalOrShellFast(MakeDirectory("close-tab-2"));
+                IntPtr p3 = PidlManager.TryParseLocalOrShellFast(MakeDirectory("close-tab-3"));
+                try
+                {
+                    ExplorerTabItem tab1 = win.AddNewTab(p1, activate: true, animateOpen: false);
+                    ExplorerTabItem tab2 = win.AddNewTab(p2, activate: true, animateOpen: false);
+                    ExplorerTabItem tab3 = win.AddNewTab(p3, activate: false, animateOpen: false);
+
+                    var browserStack = (Grid)win.FindName("BrowserStackGrid");
+                    var closedStack = (System.Collections.ICollection)WindowField("_closedTabs").GetValue(win)!;
+                    FieldInfo destroyedField = typeof(ExplorerBrowserHost).GetField("_isDestroyed", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+                    Check(ReferenceEquals(win.SelectedTab, tab2) && browserStack.Children.Contains(tab2.BrowserHost));
+
+                    // Close middle active tab -> activates right neighbor (tab3), removes & disposes tab2 synchronously under test mode
+                    win.CloseTab(tab2);
+                    Check(win.Tabs.SequenceEqual(new[] { tab1, tab3 }));
+                    Check(ReferenceEquals(win.SelectedTab, tab3) && tab3.IsSelected);
+                    Check(tab3.BrowserHost.Visibility == Visibility.Visible);
+                    Check(!browserStack.Children.Contains(tab2.BrowserHost));
+                    Check((bool)destroyedField.GetValue(tab2.BrowserHost)!);
+                    int snapshotCountAfterFirstClose = closedStack.Count;
+
+                    // Re-entrant / repeated close on already-closed tab is a strict no-op
+                    win.CloseTab(tab2);
+                    Check(win.Tabs.SequenceEqual(new[] { tab1, tab3 }) && ReferenceEquals(win.SelectedTab, tab3));
+                    Check(closedStack.Count == snapshotCountAfterFirstClose, "Repeated CloseTab must not push duplicate closed snapshots.");
+
+                    // Closing rightmost active tab activates left neighbor (tab1)
+                    win.CloseTab(tab3);
+                    Check(win.Tabs.SequenceEqual(new[] { tab1 }) && ReferenceEquals(win.SelectedTab, tab1));
+                    Check(tab1.BrowserHost.Visibility == Visibility.Visible);
+                    Check(!browserStack.Children.Contains(tab3.BrowserHost));
+                    Check((bool)destroyedField.GetValue(tab3.BrowserHost)!);
+
+                    // Sanity-check key filter for DirectUIHWND selection fallback
+                    Check(ExplorerBrowserHost.IsSelectionAffectingVirtualKey(new IntPtr(0x28))); // Down arrow
+                    Check(ExplorerBrowserHost.IsSelectionAffectingVirtualKey(new IntPtr(0x20))); // Space
+                    Check(ExplorerBrowserHost.IsSelectionAffectingVirtualKey(new IntPtr(0x41))); // 'A'
+                    Check(!ExplorerBrowserHost.IsSelectionAffectingVirtualKey(new IntPtr(0x74))); // F5
+                }
+                finally
+                {
+                    PidlManager.Free(ref p1);
+                    PidlManager.Free(ref p2);
+                    PidlManager.Free(ref p3);
+                }
             }));
         }
     }
