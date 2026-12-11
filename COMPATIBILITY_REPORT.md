@@ -2,21 +2,22 @@
 
 - 正式版本主程序（`LeafTab.csproj`）、安装器（`LeafTab.Setup.csproj`）、清单、诊断标题、版本号常量与回归断言统一升级为 `0.10.0`。干净 `Release | x64`（`--no-incremental`）构建 `0` 警告、`0` 错误（自动编译 x64 原生 `LeafTabExplorerBridge.dll` 并嵌入 `LeafTab.exe`，同步打包生成 `LeafTab-v0.10.0-Setup-x64.exe`）。
 - 自动化验收（Windows 11 x64，全量最终构建产物）：
-  - 常规回归 `181/181`（涵盖 Step 1 与 Step 2 全部新增用例：安全与 COM 守卫、事件驱动选区/无白闪切页/方向面包屑、Row 2 零位移搜索与中文别名、自定义快捷键、`ClipboardPasteFileService` 原子落盘与 32 位 DIB Alpha 修复、`AppConfig` `IExtensibleDataObject` 向前兼容等）；
+  - 常规回归 `183/183`（涵盖 Step 1 与 Step 2 全部新增用例：安全与 COM 守卫、事件驱动选区/无白闪切页/方向面包屑、Row 2 零位移搜索与中文别名、自定义快捷键、`ClipboardPasteFileService` 原子落盘与 32 位 DIB Alpha 修复、`AppConfig` `IExtensibleDataObject` 向前兼容、`AdaptiveTabStripPanel` `OpenProgress=0.0` 零残影收口与预热宿主复用清理等）；
   - 5 套可离线/离屏运行的原生回归合计 `44/44`（`--external-selection-native` `6/6`、`--search-navigation-native` `12/12`、`--search-history-native` `15/15`、`--window-search-native` `5/5`、`--focus-navigation-native` `6/6`）；
-  - 内置原生自检 `LeafTab.exe --self-test` 返回退出码 `0`、`## RESULT: PASS`（50 轮标签循环收尾 `GDI=218, USER=341, PrivateBytes=217.2 MB`，`NarrowWindowTabOverflow` 实测 `Inside=True`）；
+  - 内置原生自检 `LeafTab.exe --self-test` 返回退出码 `0`、`## RESULT: PASS`（50 轮标签循环收尾 `GDI=217, USER=349, PrivateBytes=216.2 MB`，`NarrowWindowTabOverflow` 实测 `Inside=True`）；
+  - 零白帧与高频开闭压测：连续快速打开 5 个新标签（3 槽全尺寸预热 + 2 次冷延迟隐藏挂载原子交接）10 ms 轮询 `blankFramesDetected = 0`；连点 `+` 同步耗时 `3.49–22.94 ms`、切页 `1.09–3.40 ms`、连点 `×` `1.83–5.91 ms`；
   - WPF STA 运行时绑定与动效冒烟（启用 `PresentationTraceSources.DataBindingSource` 与 `AnimationSource` Warning 级别）：实例化 `SettingsWindow`（全部 6 分页切换、物理胶囊开关与折叠面板）、`UpdateDialog` 与 `LiquidGlassContextMenuStyle` 展开动效，`0` 绑定警告、`0` 动效警告、`0` 运行时异常。
 - 核心变更摘要：
   - **独立 Fluent 2 × 云雾玻璃设置窗与 `⋯` 菜单瘦身**：`Ctrl + ,` 打开 6 分页设置窗（`常规` / `系统集成` / `搜索` / `预览` / `快捷键` / `关于与更新`），含 4 层系统集成健康面板、可选保守兼容模式、默认新标签页位置与外部目录复用配置；
   - **Row 2 零位移搜索形态切换（Fusion 1 Search Morph）**：固定 `42 px` 高度原地切换类型单选胶囊与时间/大小下拉，支持 `Tab` / `Shift + Tab` / `Alt + 1~5` / `Alt + T` / 空框 `Backspace` 零点击键盘操作及中文别名（`今天` / `昨天` / `本周` / `本月` / `空`）；
   - **剪贴板粘贴为文件（默认 `Ctrl + Shift + S`）与自定义快捷键**：支持剪贴板 PNG/位图与纯文本零弹窗原子落盘并自动选中进入内联重命名；
   - **预览提速与 HTML 网页摘要卡**：12 项 LRU 缓存、70 ms 防抖让帧、120 ms 防闪白宽限期、16 KB 首屏快显与 `.html/.htm` `<title>` 摘要卡；
-  - **事件驱动选区同步与 iOS 风格液态玻璃动效精修**：`DShellFolderViewEvents` + `DirectUIHWND` `< 16 ms` 选区响应、无白闪标签切换、210 ms 展开 / 200 ms 平滑收合、iOS 物理胶囊开关、按压微缩回弹、液态菜单展开、Push/Pop 方向面包屑及书签栏/预览侧栏平滑过渡；
+  - **事件驱动选区同步、零卡顿标签生命周期与液态玻璃动效精修**：`DShellFolderViewEvents` + `DirectUIHWND` `< 16 ms` 选区响应、全尺寸 3 槽空闲预热池 + 干净 `此电脑` 宿主零销毁回收、冷标签隐藏挂载与首帧导航就绪后零白闪原子交接、`SyncBrowserRect` 脏矩形短路、`0.0 px` 无残影平滑关闭（`90 ms` 淡出 + `160 ms` 收拢）、空闲分片 COM 释放、同目录面包屑复用、iOS 物理胶囊开关与共享冻结动效资源；
   - **安全与基建加固**：`PIPE_REJECT_REMOTE_CLIENTS`、`ExplorerBridge.cpp` `RtlGetVersion` + SEH 守卫、零依赖 `.NET 4.8` `ECDsaCng` 可选 `SHA256SUMS.txt.sig` 验签与 GitHub Actions x64 CI（`.github/workflows/ci.yml`）。
-- 覆盖安装与构建产物校验值：
+- 覆盖安装与已归档构建产物校验值（`artifacts/releases/v0.10.0/`）：
   - 实机干净静默覆盖安装至 `%LOCALAPPDATA%\Programs\LeafTab` 验证通过（退出码 `0`，`DisplayVersion = 0.10.0`，保留默认资源管理器接管、右键菜单与快捷方式，安装目录 `LeafTab.exe` SHA-256 与构建产物 100% 一致）；
-  - `LeafTab-v0.10.0-Setup-x64.exe`：`616,960` 字节（`602.5 KiB`），SHA-256 `286bc9421ab2dd5c58c8fffad6cd814653266b3ec26d39e7d09a20fb7d9ea162`
-  - 内嵌主程序 `LeafTab.exe`：`1,056,256` 字节（`1,031.5 KiB`，GZip 压缩后 `497,356` 字节），SHA-256 `33293bc0bf1211a8439107400e7e50ee1f25a12eddec7cd4d66ced1b361c040b`
+  - `LeafTab-v0.10.0-Setup-x64.exe`：`619,008` 字节（`604.5 KiB`），SHA-256 `13f40fa5577c5b17f71c3e7f6694d6dd197e1d46944227cbd603fee3ea76c5b4`
+  - 内嵌主程序 `LeafTab.exe`：`1,061,888` 字节（`1,037.0 KiB`，GZip 压缩后 `499,211` 字节），SHA-256 `833fc65ca866750e6a5b1e39ae9e9f227699b4a0a7f4a6e7e5c8f729892e8223`
 - 范围边界：隔离测试桌面环境不支持跨桌面核验 `IShellWindows` 实时注册，因此 `--shell-selection-native` 仍需在真实交互桌面（`WinSta0\Default`）单独执行实机验证；本轮未在 Windows 10 或多屏混合 DPI 环境下做实机复测，安装包暂未进行 Authenticode 代码签名。
 
 ---

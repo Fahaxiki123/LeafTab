@@ -174,7 +174,10 @@ namespace LeafTab.Views
                 tab.BrowserHost.SetPreviewPaneVisible(_showPreviewPane);
             }
 
-            _prewarmedThisPcHost?.SetPreviewPaneVisible(_showPreviewPane);
+            foreach (ExplorerBrowserHost prewarmed in _prewarmedThisPcHosts)
+            {
+                prewarmed.SetPreviewPaneVisible(_showPreviewPane);
+            }
 
             ApplyPreviewPaneLayout();
             SetTransientStatus(_showPreviewPane ? "已开启右侧预览窗格" : "已关闭右侧预览窗格");

@@ -318,6 +318,68 @@ namespace LeafTab.RegressionTests
                     PidlManager.Free(ref p3);
                 }
             }));
+            Test("AdaptiveTabStripPanel collapses cleanly to 0px at OpenProgress 0 without stub snap", () =>
+            {
+                var panel = new AdaptiveTabStripPanel { MaxTabWidth = 192, MinTabWidth = 48 };
+                var keep = new Border { Height = 34 };
+                var closing = new Border { Height = 34 };
+                panel.Children.Add(keep);
+                panel.Children.Add(closing);
+
+                void Layout()
+                {
+                    panel.Measure(new Size(1000, 40));
+                    panel.Arrange(new Rect(0, 0, panel.DesiredSize.Width, 40));
+                }
+
+                AdaptiveTabStripPanel.SetOpenProgress(closing, 1.0);
+                Layout();
+                double fullWidth = panel.DesiredSize.Width;
+
+                AdaptiveTabStripPanel.SetOpenProgress(closing, 0.05);
+                Layout();
+                double atFivePct = panel.DesiredSize.Width;
+
+                AdaptiveTabStripPanel.SetOpenProgress(closing, 0.0);
+                Layout();
+                double atZero = panel.DesiredSize.Width;
+                double expectedSingleWidth = 192.0 + AdaptiveTabStripPanel.EarClearanceDip * 2.0;
+
+                Check(fullWidth > atFivePct && atFivePct > atZero, $"Expected monotonic shrink: full={fullWidth}, 5%={atFivePct}, 0%={atZero}");
+                Check(Math.Abs(atZero - expectedSingleWidth) < 0.01, $"Expected exact 0px collapsed width ({expectedSingleWidth}), got {atZero}");
+                Check(panel.GetSlotRect(1).Width == 0.0, $"Closing tab slot must reach 0px, got {panel.GetSlotRect(1).Width}");
+            });
+            Test("ResetForPrewarmReuse clears event handlers and DisposeWithoutBrowserHost preserves host", () =>
+            {
+                IntPtr thisPc = PidlManager.CreateThisPcPidl();
+                try
+                {
+                    var tab = new ExplorerTabItem(thisPc, showPreviewPane: false);
+                    ExplorerBrowserHost host = tab.BrowserHost;
+                    int fired = 0;
+                    host.ViewInteractionOccurred += (_, _) => fired++;
+                    host.SelectionPossiblyChanged += (_, _) => fired++;
+                    tab.IsClosing = true;
+                    Check(tab.IsClosing);
+
+                    tab.DisposeWithoutBrowserHost();
+                    host.ResetForPrewarmReuse();
+
+                    FieldInfo destroyedField = typeof(ExplorerBrowserHost).GetField("_isDestroyed", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    Check(!(bool)destroyedField.GetValue(host)!, "Host must remain alive for prewarm reuse.");
+
+                    FieldInfo viewEvtField = typeof(ExplorerBrowserHost).GetField("ViewInteractionOccurred", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    FieldInfo selEvtField = typeof(ExplorerBrowserHost).GetField("SelectionPossiblyChanged", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    Check(viewEvtField.GetValue(host) == null && selEvtField.GetValue(host) == null, "ResetForPrewarmReuse must clear stale tab event delegates.");
+                    Check(fired == 0);
+                    host.Dispose();
+                    Check((bool)destroyedField.GetValue(host)!);
+                }
+                finally
+                {
+                    PidlManager.Free(ref thisPc);
+                }
+            });
         }
     }
 }

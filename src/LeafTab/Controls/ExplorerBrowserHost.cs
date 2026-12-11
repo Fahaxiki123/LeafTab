@@ -238,8 +238,18 @@ namespace LeafTab.Controls
         protected override HandleRef BuildWindowCore(HandleRef hwndParent)
         {
             int visibleFlag = Visibility == Visibility.Visible ? NativeMethods.WS_VISIBLE : 0;
-            int initW = Math.Max(1, (int)ActualWidth);
-            int initH = Math.Max(1, (int)ActualHeight);
+            double dipW = ActualWidth > 1.0 ? ActualWidth : ((Parent as FrameworkElement)?.ActualWidth ?? 0.0);
+            double dipH = ActualHeight > 1.0 ? ActualHeight : ((Parent as FrameworkElement)?.ActualHeight ?? 0.0);
+            double dpiX = 1.0;
+            double dpiY = 1.0;
+            var compositionTarget = PresentationSource.FromVisual(this)?.CompositionTarget;
+            if (compositionTarget != null)
+            {
+                dpiX = compositionTarget.TransformToDevice.M11;
+                dpiY = compositionTarget.TransformToDevice.M22;
+            }
+            int initW = Math.Max(1, (int)Math.Round(dipW * dpiX));
+            int initH = Math.Max(1, (int)Math.Round(dipH * dpiY));
 
             string hostCls = EnsureWhiteHostWindowClass();
 
@@ -329,11 +339,40 @@ namespace LeafTab.Controls
         }
 
         private int _innerStatusBarClipPx = -1;
+        private int _lastSyncedBrowserWidth = -1;
+        private int _lastSyncedBrowserHeight = -1;
+        private int _lastSyncedBrowserClipPx = int.MinValue;
+        private int _lastSyncedBrowserViewGen = -1;
+
+        private void InvalidateBrowserRectCache()
+        {
+            _lastSyncedBrowserWidth = -1;
+            _lastSyncedBrowserHeight = -1;
+            _lastSyncedBrowserClipPx = int.MinValue;
+            _lastSyncedBrowserViewGen = -1;
+        }
+
+        internal void ResetForPrewarmReuse()
+        {
+            CancelPendingWpfEditorFocus();
+            InvalidateSelectionCache();
+            NavigationCompleted = null;
+            NavigationStarting = null;
+            NavigationFailed = null;
+            FolderMiddleClicked = null;
+            BlankAreaDoubleClicked = null;
+            ViewInteractionOccurred = null;
+            SelectionPossiblyChanged = null;
+            SearchStateChanged = null;
+            _isKeyboardFocusActive = false;
+            _isMouseDownInView = false;
+        }
 
         protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
         {
             base.OnDpiChanged(oldDpi, newDpi);
             _innerStatusBarClipPx = -1;
+            InvalidateBrowserRectCache();
             SyncBrowserRect();
         }
 
@@ -351,15 +390,33 @@ namespace LeafTab.Controls
             if (!NativeMethods.GetClientRect(_hostHwnd, out RECT rc) || rc.Width <= 0 || rc.Height <= 0)
                 return;
 
-            if (_browseHostHwnd != IntPtr.Zero)
+            if (!_isShowingSearchResults &&
+                _innerStatusBarClipPx >= 0 &&
+                rc.Width == _lastSyncedBrowserWidth &&
+                rc.Height == _lastSyncedBrowserHeight &&
+                _innerStatusBarClipPx == _lastSyncedBrowserClipPx &&
+                _viewGeneration == _lastSyncedBrowserViewGen)
             {
-                NativeMethods.MoveWindow(_browseHostHwnd, 0, 0, rc.Width, rc.Height, true);
+                return;
             }
 
+            if (_browseHostHwnd != IntPtr.Zero)
+            {
+                bool browseSizeChanged = !NativeMethods.GetClientRect(_browseHostHwnd, out RECT browseRc) ||
+                    browseRc.Width != rc.Width ||
+                    browseRc.Height != rc.Height;
+                if (browseSizeChanged)
+                {
+                    NativeMethods.MoveWindow(_browseHostHwnd, 0, 0, rc.Width, rc.Height, false);
+                }
+            }
+
+            bool probedExactRc = false;
             if (_innerStatusBarClipPx < 0)
             {
                 IntPtr hdwpProbe = IntPtr.Zero;
                 _browser.SetRect(ref hdwpProbe, rc);
+                probedExactRc = true;
 
                 IntPtr svHwnd = GetShellViewWindowHandleFor(_browser);
                 if (svHwnd != IntPtr.Zero &&
@@ -376,18 +433,26 @@ namespace LeafTab.Controls
                 ? new RECT(0, 0, rc.Right, rc.Bottom + _innerStatusBarClipPx)
                 : rc;
 
-            if (_innerStatusBarClipPx >= 0)
+            if (_innerStatusBarClipPx > 0)
             {
                 IntPtr hdwp1 = IntPtr.Zero;
                 _browser.SetRect(ref hdwp1, targetRect);
             }
-            else
+            else if (!probedExactRc)
             {
                 IntPtr hdwp1 = IntPtr.Zero;
                 _browser.SetRect(ref hdwp1, rc);
             }
 
-            SyncSearchOverlayRect();
+            _lastSyncedBrowserWidth = rc.Width;
+            _lastSyncedBrowserHeight = rc.Height;
+            _lastSyncedBrowserClipPx = _innerStatusBarClipPx;
+            _lastSyncedBrowserViewGen = _viewGeneration;
+
+            if (_isShowingSearchResults)
+            {
+                SyncSearchOverlayRect();
+            }
         }
 
         public void SetPreviewPaneVisible(bool visible)
@@ -400,6 +465,7 @@ namespace LeafTab.Controls
 
         private void DestroyPrimaryBrowserOnly()
         {
+            InvalidateBrowserRectCache();
             CancelPendingWpfEditorFocus();
             DetachSelectionEventsHook();
             DetachNavigationTreeFocusObserver();
@@ -1688,6 +1754,7 @@ namespace LeafTab.Controls
         private void OnNativeViewCreated()
         {
             _innerStatusBarClipPx = -1;
+            InvalidateBrowserRectCache();
             if (_isDestroyed) return;
             _viewGeneration++;
             DetachSelectionEventsHook();

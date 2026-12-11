@@ -167,7 +167,7 @@ namespace LeafTab.Controls
             if (child == null || child.Visibility == Visibility.Collapsed)
                 return 0.0;
 
-            double open = Clamp(GetOpenProgress(child), 0.05, 1.0, 1.0);
+            double open = Clamp(GetOpenProgress(child), 0.0, 1.0, 1.0);
             double collapse = Clamp(GetDragCollapseProgress(child), 0.0, 1.0, 0.0);
             double weight = open * (1.0 - collapse);
             return weight > 0.0001 ? weight : 0.0;

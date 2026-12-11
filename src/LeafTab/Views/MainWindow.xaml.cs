@@ -34,18 +34,10 @@ namespace LeafTab.Views
         private const int MaxRecentFolders = 15;
 
         private static readonly CubicEase s_cubicOutEase = CreateFrozenCubicOutEase();
-        private static readonly QuinticEase s_quinticOutEase = CreateFrozenQuinticOutEase();
 
         private static CubicEase CreateFrozenCubicOutEase()
         {
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            ease.Freeze();
-            return ease;
-        }
-
-        private static QuinticEase CreateFrozenQuinticOutEase()
-        {
-            var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
             ease.Freeze();
             return ease;
         }
@@ -56,6 +48,9 @@ namespace LeafTab.Views
         private readonly Stack<ClosedTabSnapshot> _closedTabs = new Stack<ClosedTabSnapshot>();
         private readonly HashSet<ExplorerTabItem> _movingTabs = new HashSet<ExplorerTabItem>();
         private readonly HashSet<ExplorerTabItem> _closingTabs = new HashSet<ExplorerTabItem>();
+        private readonly HashSet<ExplorerTabItem> _deferredMountTabs = new HashSet<ExplorerTabItem>();
+        private readonly HashSet<ExplorerTabItem> _awaitingRevealTabs = new HashSet<ExplorerTabItem>();
+        private readonly Queue<ExplorerTabItem> _pendingDisposeQueue = new Queue<ExplorerTabItem>();
         private readonly HashSet<ExplorerTabItem> _pendingDisposeTabs = new HashSet<ExplorerTabItem>();
         private readonly List<string> _recentFolders;
 
@@ -63,11 +58,15 @@ namespace LeafTab.Views
         private readonly bool _skipSessionPersistence;
         private AppConfig _config = new AppConfig();
 
-        // Single-instance pre-warmed background "此电脑" host for instantaneous (< 2ms) '+' / Ctrl+T tabs
-        private ExplorerBrowserHost? _prewarmedThisPcHost;
+        // Idle-managed pre-warmed background "此电脑" host pool (up to 3 while visible, 1 in warm standby)
+        private const int MaxPrewarmedThisPcHosts = 3;
+        private readonly List<ExplorerBrowserHost> _prewarmedThisPcHosts = new List<ExplorerBrowserHost>(MaxPrewarmedThisPcHosts);
+        private readonly DispatcherTimer _prewarmIdleTimer;
+        private readonly DispatcherTimer _deferredDisposeTimer;
         private IntPtr _cachedThisPcPidl;
         private bool _enableAutoPrewarm;
         private bool _prewarmScheduled;
+        private int _activeOpenAnimCount;
 
         // Cross-tab OLE file drag hover-to-switch (~380ms)
         private readonly DispatcherTimer _dragHoverSwitchTimer;
@@ -102,6 +101,7 @@ namespace LeafTab.Views
         private ExplorerTabItem? _initialAutoFallbackTab;
         private DateTime _initialFallbackCreatedUtc = DateTime.MinValue;
         private string _lastRenderedBreadcrumbKey = string.Empty;
+        private string _lastRenderedBreadcrumbContentKey = string.Empty;
         private Guid? _lastRenderedBreadcrumbTabId;
         private int _lastRenderedBreadcrumbDepth;
         private Guid? _suppressNextBreadcrumbSlideTabId;
@@ -133,7 +133,7 @@ namespace LeafTab.Views
 
         public ObservableCollection<ExplorerTabItem> Tabs => _tabs;
         public ExplorerTabItem? SelectedTab => _selectedTab;
-        internal bool HasPrewarmedHost => _prewarmedThisPcHost != null;
+        internal bool HasPrewarmedHost => _prewarmedThisPcHosts.Count > 0;
         internal bool IsClosingOrClosed => _isClosingWindow;
         internal bool IsStatusPollingActive => _statusRefreshTimer.IsEnabled;
         internal bool IsPreviewPaneOpen => _showPreviewPane && PreviewSidebarBorder.Visibility == Visibility.Visible;
@@ -210,6 +210,18 @@ namespace LeafTab.Views
                 Interval = TimeSpan.FromMilliseconds(1000)
             };
             _statusRefreshTimer.Tick += (_, _) => UpdateCommandBarAndStatus(computeBytes: true);
+
+            _prewarmIdleTimer = new DispatcherTimer(DispatcherPriority.ApplicationIdle)
+            {
+                Interval = TimeSpan.FromMilliseconds(900)
+            };
+            _prewarmIdleTimer.Tick += PrewarmIdleTimer_Tick;
+
+            _deferredDisposeTimer = new DispatcherTimer(DispatcherPriority.ApplicationIdle)
+            {
+                Interval = TimeSpan.FromMilliseconds(380)
+            };
+            _deferredDisposeTimer.Tick += DeferredDisposeTimer_Tick;
 
             LoadConfigurationAndWindowPlacement();
             if (_sharedStore != null) _sharedStore.Changed += SharedConfigurationChanged;
@@ -1198,31 +1210,72 @@ namespace LeafTab.Views
 
         // ==================== PRE-WARMED BACKGROUND TAB POOL ====================
 
-        private void SchedulePrewarmThisPcHost(int delayMs = 1200)
+        private int GetTargetPrewarmPoolCapacity() => IsVisible ? MaxPrewarmedThisPcHosts : 1;
+
+        private void NotifyTabStripInteraction()
         {
-            if (!_enableAutoPrewarm || _isClosingWindow || _prewarmedThisPcHost != null || _prewarmScheduled)
+            if (_isClosingWindow || _skipSessionPersistence)
+                return;
+
+            // Postpone background prewarm & COM teardown while user is actively opening/closing/switching tabs
+            // so WPF tab animations and click handlers never contend with synchronous Shell COM calls.
+            if (_prewarmIdleTimer.IsEnabled)
+            {
+                _prewarmIdleTimer.Stop();
+                _prewarmIdleTimer.Interval = TimeSpan.FromMilliseconds(900);
+                _prewarmIdleTimer.Start();
+            }
+
+            if (_deferredDisposeTimer.IsEnabled)
+            {
+                _deferredDisposeTimer.Stop();
+                _deferredDisposeTimer.Interval = TimeSpan.FromMilliseconds(380);
+                _deferredDisposeTimer.Start();
+            }
+        }
+
+        private void PrewarmIdleTimer_Tick(object? sender, EventArgs e)
+        {
+            _prewarmIdleTimer.Stop();
+            _prewarmScheduled = false;
+
+            if (!_enableAutoPrewarm || _isClosingWindow)
+                return;
+
+            if (_closingTabs.Count > 0 || _activeOpenAnimCount > 0 || _pendingDisposeTabs.Count > 0)
+            {
+                SchedulePrewarmThisPcHost(delayMs: 650);
+                return;
+            }
+
+            int targetCapacity = GetTargetPrewarmPoolCapacity();
+            if (_prewarmedThisPcHosts.Count < targetCapacity)
+            {
+                EnsurePrewarmedThisPcHostReady();
+                if (_prewarmedThisPcHosts.Count < targetCapacity)
+                {
+                    SchedulePrewarmThisPcHost(delayMs: 750);
+                }
+            }
+        }
+
+        private void SchedulePrewarmThisPcHost(int delayMs = 900)
+        {
+            if (!_enableAutoPrewarm || _isClosingWindow)
+                return;
+
+            if (_prewarmedThisPcHosts.Count >= GetTargetPrewarmPoolCapacity())
                 return;
 
             _prewarmScheduled = true;
-            var delayTimer = new DispatcherTimer(DispatcherPriority.ApplicationIdle)
-            {
-                Interval = TimeSpan.FromMilliseconds(Math.Max(50, delayMs))
-            };
-            delayTimer.Tick += (_, _) =>
-            {
-                delayTimer.Stop();
-                _prewarmScheduled = false;
-                if (_enableAutoPrewarm && !_isClosingWindow && _prewarmedThisPcHost == null)
-                {
-                    EnsurePrewarmedThisPcHostReady();
-                }
-            };
-            delayTimer.Start();
+            _prewarmIdleTimer.Stop();
+            _prewarmIdleTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(50, delayMs));
+            _prewarmIdleTimer.Start();
         }
 
         internal void ScheduleSilentStandbyPrewarm()
         {
-            if (!_enableAutoPrewarm || _isClosingWindow || _prewarmedThisPcHost != null || _prewarmScheduled)
+            if (!_enableAutoPrewarm || _isClosingWindow || _prewarmedThisPcHosts.Count > 0 || _prewarmScheduled)
                 return;
 
             _prewarmScheduled = true;
@@ -1234,7 +1287,7 @@ namespace LeafTab.Views
             {
                 timer.Stop();
                 _prewarmScheduled = false;
-                if (!_enableAutoPrewarm || _isClosingWindow || IsVisible || _tabs.Count > 0 || _prewarmedThisPcHost != null)
+                if (!_enableAutoPrewarm || _isClosingWindow || IsVisible || _tabs.Count > 0 || _prewarmedThisPcHosts.Count > 0)
                     return;
 
                 try
@@ -1260,7 +1313,7 @@ namespace LeafTab.Views
 
         internal void EnsurePrewarmedThisPcHostReady()
         {
-            if (_isClosingWindow || _prewarmedThisPcHost != null)
+            if (_isClosingWindow || _prewarmedThisPcHosts.Count >= MaxPrewarmedThisPcHosts)
                 return;
 
             if (_cachedThisPcPidl == IntPtr.Zero)
@@ -1274,30 +1327,82 @@ namespace LeafTab.Views
             {
                 Visibility = Visibility.Hidden
             };
-            _prewarmedThisPcHost = host;
+            _prewarmedThisPcHosts.Add(host);
             BrowserStackGrid.Children.Insert(0, host);
         }
 
         internal void DiscardPrewarmedHost()
         {
-            if (_prewarmedThisPcHost == null)
+            _prewarmIdleTimer.Stop();
+            _prewarmScheduled = false;
+            if (_prewarmedThisPcHosts.Count == 0)
                 return;
 
-            ExplorerBrowserHost host = _prewarmedThisPcHost;
-            _prewarmedThisPcHost = null;
-            BrowserStackGrid.Children.Remove(host);
-            host.Dispose();
+            ExplorerBrowserHost[] hosts = _prewarmedThisPcHosts.ToArray();
+            _prewarmedThisPcHosts.Clear();
+            foreach (ExplorerBrowserHost host in hosts)
+            {
+                BrowserStackGrid.Children.Remove(host);
+                host.Dispose();
+            }
+        }
+
+        private void TrimPrewarmedPoolTo(int maxKeep)
+        {
+            while (_prewarmedThisPcHosts.Count > Math.Max(0, maxKeep))
+            {
+                int last = _prewarmedThisPcHosts.Count - 1;
+                ExplorerBrowserHost extra = _prewarmedThisPcHosts[last];
+                _prewarmedThisPcHosts.RemoveAt(last);
+                BrowserStackGrid.Children.Remove(extra);
+                extra.Dispose();
+            }
         }
 
         private ExplorerBrowserHost? TryConsumePrewarmedHost(IntPtr targetPidl)
         {
-            if (_prewarmedThisPcHost == null || _cachedThisPcPidl == IntPtr.Zero || targetPidl == IntPtr.Zero)
+            if (_prewarmedThisPcHosts.Count == 0 || _cachedThisPcPidl == IntPtr.Zero || targetPidl == IntPtr.Zero)
                 return null;
 
-            ExplorerBrowserHost adopted = _prewarmedThisPcHost;
-            _prewarmedThisPcHost = null;
+            int last = _prewarmedThisPcHosts.Count - 1;
+            ExplorerBrowserHost adopted = _prewarmedThisPcHosts[last];
+            _prewarmedThisPcHosts.RemoveAt(last);
             adopted.SetPreviewPaneVisible(_showPreviewPane);
             return adopted;
+        }
+
+        private bool TryRecycleClosedHostForPrewarm(ExplorerTabItem tab)
+        {
+            if (_skipSessionPersistence || !_enableAutoPrewarm || _isClosingWindow || !IsVisible)
+                return false;
+
+            if (_prewarmedThisPcHosts.Count >= MaxPrewarmedThisPcHosts || _cachedThisPcPidl == IntPtr.Zero)
+                return false;
+
+            ExplorerBrowserHost host = tab.BrowserHost;
+            if (host.Handle == IntPtr.Zero ||
+                host.DirectUiHwnd == IntPtr.Zero ||
+                host.IsShowingSearchResults ||
+                host.IsSearchRunning ||
+                !BrowserStackGrid.Children.Contains(host))
+            {
+                return false;
+            }
+
+            if (!PidlManager.AreEqual(tab.CurrentPidl, _cachedThisPcPidl) ||
+                !host.IsFolderNavigationComplete(_cachedThisPcPidl) ||
+                host.GetItemCounts().SelectedItems != 0)
+            {
+                return false;
+            }
+
+            NativeMethods.ShowWindow(host.Handle, NativeMethods.SW_HIDE);
+            host.Visibility = Visibility.Hidden;
+            tab.DisposeWithoutBrowserHost();
+            host.ResetForPrewarmReuse();
+            host.SetPreviewPaneVisible(_showPreviewPane);
+            _prewarmedThisPcHosts.Add(host);
+            return true;
         }
 
         // ==================== TAB LIFECYCLE, ANIMATION & SESSION HISTORY ====================
@@ -1320,7 +1425,14 @@ namespace LeafTab.Views
                 var tab = new ExplorerTabItem(effectivePidl, _showPreviewPane, adoptedHost);
                 ExplorerBrowserHost host = tab.BrowserHost;
 
-                host.Visibility = activate ? Visibility.Visible : Visibility.Hidden;
+                bool deferColdMountForAnim =
+                    animateOpen &&
+                    adoptedHost == null &&
+                    !deferHostMount &&
+                    !_skipSessionPersistence &&
+                    TabDragWin32Helper.AreClientAreaAnimationsEnabled();
+
+                host.Visibility = (activate && !deferColdMountForAnim) ? Visibility.Visible : Visibility.Hidden;
 
                 host.NavigationCompleted += (_, args) =>
                 {
@@ -1334,6 +1446,10 @@ namespace LeafTab.Views
                     if (!allowSlide)
                     {
                         _suppressNextBreadcrumbSlideTabId = null;
+                    }
+                    if (_awaitingRevealTabs.Contains(tab))
+                    {
+                        RevealMountedColdTab(tab);
                     }
                     if (ReferenceEquals(tab, _selectedTab))
                     {
@@ -1360,6 +1476,10 @@ namespace LeafTab.Views
                     if (_suppressNextBreadcrumbSlideTabId == tab.Id)
                     {
                         _suppressNextBreadcrumbSlideTabId = null;
+                    }
+                    if (_awaitingRevealTabs.Contains(tab))
+                    {
+                        RevealMountedColdTab(tab);
                     }
                     tab.NotifyNavigationFailed();
                     if (ReferenceEquals(tab, _selectedTab))
@@ -1447,28 +1567,38 @@ namespace LeafTab.Views
                     _tabs.Add(tab);
                 }
                 RecordRecentFolder(tab);
-                if (!deferHostMount && !BrowserStackGrid.Children.Contains(host))
+
+                NotifyTabStripInteraction();
+                if (deferColdMountForAnim)
+                {
+                    _deferredMountTabs.Add(tab);
+                }
+                else if (!deferHostMount && !BrowserStackGrid.Children.Contains(host))
                 {
                     BrowserStackGrid.Children.Add(host);
                 }
 
                 if (animateOpen)
                 {
-                    AnimateNewTabOpen(tab);
+                    AnimateNewTabOpen(tab, deferColdMountForAnim ? () => CompleteDeferredColdMount(tab) : null);
+                }
+                else if (deferColdMountForAnim)
+                {
+                    CompleteDeferredColdMount(tab);
                 }
 
                 if (activate || (!deferHostMount && _selectedTab == null))
                 {
-                    ActivateTab(tab, focusNativeView: true);
+                    ActivateTabCore(tab, focusNativeView: true, allowDeferredMount: deferColdMountForAnim);
                 }
                 else
                 {
                     UpdateCommandBarAndStatus(computeBytes: false);
                 }
 
-                if (adoptedHost != null)
+                if (_enableAutoPrewarm && _prewarmedThisPcHosts.Count < GetTargetPrewarmPoolCapacity())
                 {
-                    SchedulePrewarmThisPcHost();
+                    SchedulePrewarmThisPcHost(delayMs: 900);
                 }
 
                 ScheduleSessionSave();
@@ -1508,10 +1638,127 @@ namespace LeafTab.Views
             }));
         }
 
-        private void AnimateNewTabOpen(ExplorerTabItem tab)
+        private void HideSiblingBrowserHosts(ExplorerTabItem activeTab)
+        {
+            foreach (ExplorerTabItem item in _tabs)
+            {
+                if (ReferenceEquals(item, activeTab))
+                    continue;
+
+                item.IsSelected = false;
+                if (item.BrowserHost.Handle != IntPtr.Zero)
+                {
+                    NativeMethods.ShowWindow(item.BrowserHost.Handle, NativeMethods.SW_HIDE);
+                }
+                item.BrowserHost.Visibility = Visibility.Hidden;
+            }
+        }
+
+        private void RevealMountedColdTab(ExplorerTabItem tab)
+        {
+            if (!_awaitingRevealTabs.Remove(tab))
+                return;
+
+            if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab) || !ReferenceEquals(_selectedTab, tab))
+            {
+                if (tab.BrowserHost.Handle != IntPtr.Zero)
+                {
+                    NativeMethods.ShowWindow(tab.BrowserHost.Handle, NativeMethods.SW_HIDE);
+                }
+                tab.BrowserHost.Visibility = Visibility.Hidden;
+                return;
+            }
+
+            // Atomic swap: size & show newly populated ExplorerBrowser on top BEFORE hiding
+            // the temporary visual-cover host underneath so there is zero blank white flash.
+            tab.BrowserHost.Visibility = Visibility.Visible;
+            if (tab.BrowserHost.Handle != IntPtr.Zero)
+            {
+                tab.BrowserHost.SyncBrowserRect();
+                NativeMethods.SetWindowPos(
+                    tab.BrowserHost.Handle,
+                    NativeMethods.HWND_TOP,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            }
+            HideSiblingBrowserHosts(tab);
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                if (!_isClosingWindow && ReferenceEquals(_selectedTab, tab))
+                    tab.BrowserHost.FocusNativeView();
+            }));
+        }
+
+        private void CompleteDeferredColdMount(ExplorerTabItem tab, bool revealImmediately = false)
+        {
+            bool wasDeferred = _deferredMountTabs.Remove(tab);
+            if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
+            {
+                _awaitingRevealTabs.Remove(tab);
+                return;
+            }
+
+            if (!wasDeferred)
+            {
+                if (revealImmediately && _awaitingRevealTabs.Contains(tab))
+                {
+                    RevealMountedColdTab(tab);
+                }
+                return;
+            }
+
+            if (!ReferenceEquals(_selectedTab, tab))
+                return;
+
+            bool hasPaintedBackdrop = false;
+            foreach (ExplorerTabItem item in _tabs)
+            {
+                if (!ReferenceEquals(item, tab) &&
+                    !_closingTabs.Contains(item) &&
+                    item.BrowserHost.Handle != IntPtr.Zero &&
+                    item.BrowserHost.Visibility == Visibility.Visible)
+                {
+                    hasPaintedBackdrop = true;
+                    break;
+                }
+            }
+
+            bool waitForFirstPaint = hasPaintedBackdrop && !revealImmediately;
+            if (!BrowserStackGrid.Children.Contains(tab.BrowserHost))
+            {
+                // Mount hidden while a painted sibling covers BrowserStackGrid so the unpainted
+                // initial Win32 HWND frame never flashes blank white before NavigationCompleted.
+                tab.BrowserHost.Visibility = waitForFirstPaint ? Visibility.Hidden : Visibility.Visible;
+                BrowserStackGrid.Children.Add(tab.BrowserHost);
+            }
+
+            _awaitingRevealTabs.Add(tab);
+            if (!waitForFirstPaint || tab.BrowserHost.IsFolderNavigationComplete(tab.CurrentPidl))
+            {
+                RevealMountedColdTab(tab);
+                return;
+            }
+
+            // Bounded safety reveal (220ms) for slow/virtual/network targets so the new tab always surfaces promptly.
+            var revealFallback = new DispatcherTimer(DispatcherPriority.Render)
+            {
+                Interval = TimeSpan.FromMilliseconds(220)
+            };
+            revealFallback.Tick += (_, _) =>
+            {
+                revealFallback.Stop();
+                RevealMountedColdTab(tab);
+            };
+            revealFallback.Start();
+        }
+
+        private void AnimateNewTabOpen(ExplorerTabItem tab, Action? onCompleted = null)
         {
             if (_skipSessionPersistence || _isClosingWindow || !TabDragWin32Helper.AreClientAreaAnimationsEnabled())
+            {
+                onCompleted?.Invoke();
                 return;
+            }
 
             TabsItemsControl.UpdateLayout();
             if (TabsItemsControl.ItemContainerGenerator.ContainerFromItem(tab) is UIElement container)
@@ -1519,28 +1766,53 @@ namespace LeafTab.Views
                 AdaptiveTabStripPanel.SetOpenProgress(container, 1.0);
                 container.Opacity = 1.0;
 
-                var expandAnim = new DoubleAnimation(0.15, 1.0, TimeSpan.FromMilliseconds(210))
+                var expandAnim = new DoubleAnimation(0.02, 1.0, TimeSpan.FromMilliseconds(165))
                 {
                     EasingFunction = s_cubicOutEase,
                     FillBehavior = FillBehavior.Stop
                 };
-                var fadeAnim = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(210))
+                var fadeAnim = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(125))
                 {
                     EasingFunction = s_cubicOutEase,
                     FillBehavior = FillBehavior.Stop
                 };
 
+                _activeOpenAnimCount++;
+                bool finished = false;
+                void FinishOpen()
+                {
+                    if (finished) return;
+                    finished = true;
+                    _activeOpenAnimCount = Math.Max(0, _activeOpenAnimCount - 1);
+                    onCompleted?.Invoke();
+                }
+
+                expandAnim.Completed += (_, _) => FinishOpen();
                 container.BeginAnimation(AdaptiveTabStripPanel.OpenProgressProperty, expandAnim);
                 container.BeginAnimation(UIElement.OpacityProperty, fadeAnim);
+                return;
             }
+
+            onCompleted?.Invoke();
         }
 
-        public void ActivateTab(ExplorerTabItem tab, bool focusNativeView = true)
+        public void ActivateTab(ExplorerTabItem tab, bool focusNativeView = true) =>
+            ActivateTabCore(tab, focusNativeView, allowDeferredMount: false);
+
+        private void ActivateTabCore(ExplorerTabItem tab, bool focusNativeView, bool allowDeferredMount)
         {
             if (_isClosingWindow || _closingTabs.Contains(tab) || !_tabs.Contains(tab))
                 return;
 
-            if (!BrowserStackGrid.Children.Contains(tab.BrowserHost))
+            NotifyTabStripInteraction();
+            if (!allowDeferredMount)
+            {
+                _deferredMountTabs.Remove(tab);
+                _awaitingRevealTabs.Remove(tab);
+            }
+
+            bool isDeferredUnmounted = _deferredMountTabs.Contains(tab) && !BrowserStackGrid.Children.Contains(tab.BrowserHost);
+            if (!isDeferredUnmounted && !BrowserStackGrid.Children.Contains(tab.BrowserHost))
             {
                 BrowserStackGrid.Children.Add(tab.BrowserHost);
             }
@@ -1550,32 +1822,36 @@ namespace LeafTab.Views
             EnsureActiveTabVisible();
             BringActiveTabIntoViewSoon(tab);
 
-            // Always show & sync the newly active tab FIRST (on top of sibling Z-order)
-            // before hiding previously active tab(s), eliminating the 1-frame white flash.
             tab.IsSelected = true;
-            tab.BrowserHost.Visibility = Visibility.Visible;
-            if (tab.BrowserHost.Handle != IntPtr.Zero)
+            if (isDeferredUnmounted)
             {
-                NativeMethods.SetWindowPos(
-                    tab.BrowserHost.Handle,
-                    NativeMethods.HWND_TOP,
-                    0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
-                NativeMethods.ShowWindow(tab.BrowserHost.Handle, NativeMethods.SW_SHOW);
-                tab.BrowserHost.SyncBrowserRect();
-            }
-
-            foreach (ExplorerTabItem item in _tabs)
-            {
-                if (ReferenceEquals(item, tab))
-                    continue;
-
-                item.IsSelected = false;
-                if (item.BrowserHost.Handle != IntPtr.Zero)
+                // Keep the previously visible BrowserHost painted underneath during the 165ms open glide
+                // so cold tab opens never flash a blank white canvas before the new host finishes first paint.
+                tab.BrowserHost.Visibility = Visibility.Hidden;
+                foreach (ExplorerTabItem item in _tabs)
                 {
-                    NativeMethods.ShowWindow(item.BrowserHost.Handle, NativeMethods.SW_HIDE);
+                    if (!ReferenceEquals(item, tab))
+                    {
+                        item.IsSelected = false;
+                    }
                 }
-                item.BrowserHost.Visibility = Visibility.Hidden;
+            }
+            else
+            {
+                // Sync & bring the newly active host on top BEFORE hiding siblings (zero white flash,
+                // and SyncBrowserRect dirty-check makes unchanged-size switches sub-millisecond).
+                tab.BrowserHost.Visibility = Visibility.Visible;
+                if (tab.BrowserHost.Handle != IntPtr.Zero)
+                {
+                    tab.BrowserHost.SyncBrowserRect();
+                    NativeMethods.SetWindowPos(
+                        tab.BrowserHost.Handle,
+                        NativeMethods.HWND_TOP,
+                        0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+                }
+
+                HideSiblingBrowserHosts(tab);
             }
 
             // Defer cross-process IShellWindows COM IPC by one frame so tab clicks never stall UI paint.
@@ -1593,7 +1869,7 @@ namespace LeafTab.Views
             SyncSearchFilterBarForActiveTab();
             ScheduleSessionSave();
 
-            if (focusNativeView)
+            if (focusNativeView && !_deferredMountTabs.Contains(tab))
             {
                 Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
                 {
@@ -1682,29 +1958,76 @@ namespace LeafTab.Views
             return null;
         }
 
+        private void DeferredDisposeTimer_Tick(object? sender, EventArgs e)
+        {
+            _deferredDisposeTimer.Stop();
+
+            if (_isClosingWindow)
+            {
+                FlushPendingDisposedTabs();
+                return;
+            }
+
+            if (_closingTabs.Count > 0 || _activeOpenAnimCount > 0)
+            {
+                _deferredDisposeTimer.Interval = TimeSpan.FromMilliseconds(260);
+                _deferredDisposeTimer.Start();
+                return;
+            }
+
+            while (_pendingDisposeQueue.Count > 0)
+            {
+                ExplorerTabItem next = _pendingDisposeQueue.Dequeue();
+                if (_pendingDisposeTabs.Remove(next))
+                {
+                    BrowserStackGrid.Children.Remove(next.BrowserHost);
+                    next.Dispose();
+                    break;
+                }
+            }
+
+            if (_pendingDisposeTabs.Count > 0)
+            {
+                _deferredDisposeTimer.Interval = TimeSpan.FromMilliseconds(110);
+                _deferredDisposeTimer.Start();
+            }
+            else if (_enableAutoPrewarm && _prewarmedThisPcHosts.Count < GetTargetPrewarmPoolCapacity())
+            {
+                SchedulePrewarmThisPcHost(delayMs: 700);
+            }
+        }
+
         private void DisposeTabDeferredOrImmediate(ExplorerTabItem tab)
         {
+            _deferredMountTabs.Remove(tab);
+            _awaitingRevealTabs.Remove(tab);
+
             if (_isClosingWindow || _skipSessionPersistence)
             {
                 _pendingDisposeTabs.Remove(tab);
+                BrowserStackGrid.Children.Remove(tab.BrowserHost);
                 tab.Dispose();
+                return;
+            }
+
+            if (TryRecycleClosedHostForPrewarm(tab))
+            {
                 return;
             }
 
             if (!_pendingDisposeTabs.Add(tab))
                 return;
 
-            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-            {
-                if (_pendingDisposeTabs.Remove(tab))
-                {
-                    tab.Dispose();
-                }
-            }));
+            _pendingDisposeQueue.Enqueue(tab);
+            _deferredDisposeTimer.Stop();
+            _deferredDisposeTimer.Interval = TimeSpan.FromMilliseconds(380);
+            _deferredDisposeTimer.Start();
         }
 
         private void FlushPendingDisposedTabs()
         {
+            _deferredDisposeTimer.Stop();
+            _pendingDisposeQueue.Clear();
             if (_pendingDisposeTabs.Count == 0)
                 return;
 
@@ -1712,6 +2035,7 @@ namespace LeafTab.Views
             _pendingDisposeTabs.Clear();
             foreach (ExplorerTabItem tab in pending)
             {
+                BrowserStackGrid.Children.Remove(tab.BrowserHost);
                 tab.Dispose();
             }
         }
@@ -1722,6 +2046,7 @@ namespace LeafTab.Views
                 return;
 
             _closingTabs.Remove(tab);
+            _deferredMountTabs.Remove(tab);
             int index = _tabs.IndexOf(tab);
             if (index < 0)
                 return;
@@ -1737,8 +2062,8 @@ namespace LeafTab.Views
 
             _tabs.RemoveAt(index);
 
-            // Switch to neighbor FIRST before hiding/removing the closing BrowserHost (zero white flash),
-            // then defer synchronous COM teardown to Background priority when running interactively.
+            // Switch to neighbor FIRST before hiding the closing BrowserHost (zero white flash),
+            // then recycle or defer synchronous COM teardown until animations/clicks settle.
             if (wasSelected && nextTab != null)
             {
                 ActivateTab(nextTab, focusNativeView: true);
@@ -1753,7 +2078,14 @@ namespace LeafTab.Views
                 NativeMethods.ShowWindow(tab.BrowserHost.Handle, NativeMethods.SW_HIDE);
             }
             tab.BrowserHost.Visibility = Visibility.Hidden;
-            BrowserStackGrid.Children.Remove(tab.BrowserHost);
+
+            // If we just hid a tab that was temporarily covering a deferred/unrevealed cold active tab,
+            // surface the active tab immediately so the viewport never falls back to blank white.
+            if (!wasSelected && _selectedTab != null &&
+                (_deferredMountTabs.Contains(_selectedTab) || _awaitingRevealTabs.Contains(_selectedTab)))
+            {
+                CompleteDeferredColdMount(_selectedTab, revealImmediately: true);
+            }
 
             if (!wasSelected || nextTab == null)
             {
@@ -1796,7 +2128,10 @@ namespace LeafTab.Views
 
         private void AnimateAndCloseTab(ExplorerTabItem tab, int index, FrameworkElement container)
         {
+            NotifyTabStripInteraction();
             _closingTabs.Add(tab);
+            _deferredMountTabs.Remove(tab);
+            tab.IsClosing = true;
             if (ReferenceEquals(TabDragCoordinator.Shared.ActiveDraggedTab, tab))
             {
                 TabDragCoordinator.Shared.CancelActiveDrag(animateFlyBack: false);
@@ -1829,7 +2164,14 @@ namespace LeafTab.Views
                 NativeMethods.ShowWindow(tab.BrowserHost.Handle, NativeMethods.SW_HIDE);
             }
             tab.BrowserHost.Visibility = Visibility.Hidden;
-            BrowserStackGrid.Children.Remove(tab.BrowserHost);
+
+            // If we just hid a tab that was temporarily covering a deferred/unrevealed cold active tab,
+            // surface the active tab immediately so the viewport never falls back to blank white.
+            if (!wasSelected && _selectedTab != null &&
+                (_deferredMountTabs.Contains(_selectedTab) || _awaitingRevealTabs.Contains(_selectedTab)))
+            {
+                CompleteDeferredColdMount(_selectedTab, revealImmediately: true);
+            }
 
             if (!wasSelected || nextTab == null)
             {
@@ -1839,17 +2181,19 @@ namespace LeafTab.Views
             ScheduleSessionSave();
 
             double startProgress = AdaptiveTabStripPanel.GetOpenProgress(container);
-            if (double.IsNaN(startProgress) || startProgress <= 0.05)
+            if (double.IsNaN(startProgress) || startProgress <= 0.01)
                 startProgress = 1.0;
             double startOpacity = double.IsNaN(container.Opacity) ? 1.0 : container.Opacity;
 
-            var collapseAnim = new DoubleAnimation(startProgress, 0.0, TimeSpan.FromMilliseconds(200))
+            // Fade opacity out cleanly within 90ms while still wide (zero squished micro-box),
+            // and glide slot width smoothly all the way to 0.0px over 160ms (zero 10px end-snap).
+            var collapseAnim = new DoubleAnimation(startProgress, 0.0, TimeSpan.FromMilliseconds(160))
             {
-                EasingFunction = s_quinticOutEase
+                EasingFunction = s_cubicOutEase
             };
-            var fadeAnim = new DoubleAnimation(startOpacity, 0.0, TimeSpan.FromMilliseconds(200))
+            var fadeAnim = new DoubleAnimation(startOpacity, 0.0, TimeSpan.FromMilliseconds(90))
             {
-                EasingFunction = s_quinticOutEase
+                EasingFunction = s_cubicOutEase
             };
 
             bool completed = false;
@@ -1873,9 +2217,11 @@ namespace LeafTab.Views
                 {
                     _tabs.RemoveAt(currentIdx);
                 }
-                BrowserStackGrid.Children.Remove(tab.BrowserHost);
                 DisposeTabDeferredOrImmediate(tab);
-                UpdateCommandBarAndStatus(computeBytes: false);
+                if (wasSelected && _selectedTab == null)
+                {
+                    UpdateCommandBarAndStatus(computeBytes: false);
+                }
                 ScheduleSessionSave();
             }
 
@@ -2109,7 +2455,6 @@ namespace LeafTab.Views
                     NativeMethods.ShowWindow(victim.BrowserHost.Handle, NativeMethods.SW_HIDE);
                 }
                 victim.BrowserHost.Visibility = Visibility.Hidden;
-                BrowserStackGrid.Children.Remove(victim.BrowserHost);
                 DisposeTabDeferredOrImmediate(victim);
             }
 
@@ -2157,7 +2502,6 @@ namespace LeafTab.Views
                     NativeMethods.ShowWindow(candidate.BrowserHost.Handle, NativeMethods.SW_HIDE);
                 }
                 candidate.BrowserHost.Visibility = Visibility.Hidden;
-                BrowserStackGrid.Children.Remove(candidate.BrowserHost);
                 DisposeTabDeferredOrImmediate(candidate);
             }
 
@@ -4201,6 +4545,11 @@ namespace LeafTab.Views
             Hide();
 
             _closingTabs.Clear();
+            _deferredMountTabs.Clear();
+            _awaitingRevealTabs.Clear();
+            _activeOpenAnimCount = 0;
+            _prewarmIdleTimer.Stop();
+            _prewarmScheduled = false;
             foreach (ExplorerTabItem tab in _tabs)
             {
                 BrowserStackGrid.Children.Remove(tab.BrowserHost);
@@ -4209,9 +4558,11 @@ namespace LeafTab.Views
             }
             _tabs.Clear();
             FlushPendingDisposedTabs();
+            TrimPrewarmedPoolTo(1);
             _selectedTab = null;
             _initialAutoFallbackTab = null;
             _lastRenderedBreadcrumbKey = string.Empty;
+            _lastRenderedBreadcrumbContentKey = string.Empty;
             _lastRenderedBreadcrumbTabId = null;
             _lastRenderedBreadcrumbDepth = 0;
             _suppressNextBreadcrumbSlideTabId = null;
@@ -4306,6 +4657,9 @@ namespace LeafTab.Views
             PidlManager.Free(ref _cachedThisPcPidl);
 
             _closingTabs.Clear();
+            _deferredMountTabs.Clear();
+            _awaitingRevealTabs.Clear();
+            _activeOpenAnimCount = 0;
             foreach (ExplorerTabItem tab in _tabs)
             {
                 _pendingDisposeTabs.Remove(tab);

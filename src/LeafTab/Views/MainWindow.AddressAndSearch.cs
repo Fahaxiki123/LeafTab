@@ -151,6 +151,7 @@ namespace LeafTab.Views
             if (_selectedTab == null)
                 return;
 
+            CompleteDeferredColdMount(_selectedTab, revealImmediately: true);
             _lastPreviewSelectionKey = string.Empty;
             if (_selectedTab.BrowserHost.IsShowingSearchResults &&
                 (!string.IsNullOrWhiteSpace(_selectedTab.SearchQuery) || _selectedTab.HasActiveSearchFilters))
@@ -207,12 +208,29 @@ namespace LeafTab.Views
 
         private void RebuildBreadcrumbBar(ExplorerTabItem tab, bool allowSlideAnimation = false)
         {
-            BreadcrumbItemsPanel.Children.Clear();
-            Style segStyle = (Style)FindResource("GlassBreadcrumbSegmentButtonStyle");
-
             string currentKey = tab.BrowserHost.IsShowingSearchResults
                 ? $"__SEARCH__:{tab.Id}:{tab.SearchQuery}:{tab.SearchTypeFilter}:{tab.SearchDateFilter}:{tab.SearchSizeFilter}"
                 : $"{tab.Id}:{tab.AddressText}";
+
+            string contentKey = tab.BrowserHost.IsShowingSearchResults
+                ? $"__SEARCH__:{tab.Title}:{tab.SearchQuery}:{tab.SearchTypeFilter}:{tab.SearchDateFilter}:{tab.SearchSizeFilter}"
+                : $"__BROWSE__:{tab.AddressText}|{tab.ParsingName}";
+
+            // Skip tearing down and re-instantiating identical breadcrumb buttons when switching
+            // or closing between tabs that display the exact same folder (e.g., multiple "此电脑" tabs).
+            if (!tab.BrowserHost.IsShowingSearchResults &&
+                !allowSlideAnimation &&
+                BreadcrumbItemsPanel.Children.Count > 0 &&
+                string.Equals(_lastRenderedBreadcrumbContentKey, contentKey, StringComparison.Ordinal))
+            {
+                _lastRenderedBreadcrumbTabId = tab.Id;
+                _lastRenderedBreadcrumbKey = currentKey;
+                return;
+            }
+
+            BreadcrumbItemsPanel.Children.Clear();
+            _lastRenderedBreadcrumbContentKey = contentKey;
+            Style segStyle = (Style)FindResource("GlassBreadcrumbSegmentButtonStyle");
 
             if (tab.BrowserHost.IsShowingSearchResults)
             {
@@ -1004,6 +1022,8 @@ namespace LeafTab.Views
             if (_selectedTab == null)
                 return false;
 
+            CompleteDeferredColdMount(_selectedTab, revealImmediately: true);
+
             if (QuickLaunchAndInstallService.TryExecuteAddressToolCommand(
                     inputText,
                     _selectedTab.FileSystemPath,
@@ -1709,6 +1729,8 @@ namespace LeafTab.Views
         {
             if (targetTab == null || !_tabs.Contains(targetTab))
                 return 0;
+
+            CompleteDeferredColdMount(targetTab, revealImmediately: true);
 
             string userText = (rawQuery ?? string.Empty).Trim();
             string effectiveQuery = FastFileSearchService.ComposeEffectiveSearchQuery(

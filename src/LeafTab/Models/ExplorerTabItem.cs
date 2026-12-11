@@ -65,6 +65,7 @@ namespace LeafTab.Models
         private SearchSizeFilter _searchSizeFilter;
         private ImageSource? _icon;
         private bool _isSelected;
+        private bool _isClosing;
         private bool _isDragHoverTarget;
         private IntPtr _currentPidl;
         private bool _disposed;
@@ -174,6 +175,12 @@ namespace LeafTab.Models
         {
             get => _isSelected;
             set { if (_isSelected != value) { _isSelected = value; OnPropertyChanged(); } }
+        }
+
+        public bool IsClosing
+        {
+            get => _isClosing;
+            set { if (_isClosing != value) { _isClosing = value; OnPropertyChanged(); } }
         }
 
         public bool IsDragHoverTarget
@@ -549,6 +556,18 @@ namespace LeafTab.Models
 
         private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+
+        internal void DisposeWithoutBrowserHost()
+        {
+            if (_disposed) return;
+            _disposed = true;
+
+            CancelHistoryResolution();
+            BrowserHost.NavigationStarting -= BrowserHost_NavigationStarting;
+            PidlManager.Free(ref _currentPidl);
+            _history.Clear();
+            _icon = null;
+        }
 
         public void Dispose()
         {

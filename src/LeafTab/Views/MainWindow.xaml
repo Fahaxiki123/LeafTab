@@ -159,11 +159,8 @@
                                             <DoubleAnimation Storyboard.TargetName="SubmenuOpenBg"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="1"
-                                                             Duration="0:0:0.11">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.11"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.EnterActions>
@@ -173,11 +170,8 @@
                                             <DoubleAnimation Storyboard.TargetName="SubmenuOpenBg"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="0"
-                                                             Duration="0:0:0.11">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.11"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
@@ -191,11 +185,8 @@
                                             <DoubleAnimation Storyboard.TargetName="HoverBg"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="1"
-                                                             Duration="0:0:0.11">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.11"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.EnterActions>
@@ -205,11 +196,8 @@
                                             <DoubleAnimation Storyboard.TargetName="HoverBg"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="0"
-                                                             Duration="0:0:0.11">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.11"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
@@ -306,11 +294,8 @@
                                             <DoubleAnimation Storyboard.TargetName="HoverOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="1"
-                                                             Duration="0:0:0.15">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.13"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.EnterActions>
@@ -320,11 +305,8 @@
                                             <DoubleAnimation Storyboard.TargetName="HoverOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="0"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.15"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
@@ -336,27 +318,18 @@
                                             <DoubleAnimation Storyboard.TargetName="PressOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="1"
-                                                             Duration="0:0:0.09">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
                                                              To="0.94"
-                                                             Duration="0:0:0.09">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
                                                              To="0.94"
-                                                             Duration="0:0:0.09">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.EnterActions>
@@ -366,27 +339,18 @@
                                             <DoubleAnimation Storyboard.TargetName="PressOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="0"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
                                                              To="1"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseBackOutSoft}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
                                                              To="1"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseBackOutSoft}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
@@ -451,11 +415,8 @@
                                             <DoubleAnimation Storyboard.TargetName="HoverOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="1"
-                                                             Duration="0:0:0.15">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.13"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.EnterActions>
@@ -465,11 +426,8 @@
                                             <DoubleAnimation Storyboard.TargetName="HoverOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="0"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.15"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
@@ -481,27 +439,18 @@
                                             <DoubleAnimation Storyboard.TargetName="PressOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="1"
-                                                             Duration="0:0:0.09">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
                                                              To="0.94"
-                                                             Duration="0:0:0.09">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
                                                              To="0.94"
-                                                             Duration="0:0:0.09">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.EnterActions>
@@ -511,27 +460,18 @@
                                             <DoubleAnimation Storyboard.TargetName="PressOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="0"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
                                                              To="1"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseBackOutSoft}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
                                                              To="1"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseBackOutSoft}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
@@ -593,11 +533,8 @@
                                             <DoubleAnimation Storyboard.TargetName="HoverOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="1"
-                                                             Duration="0:0:0.15">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.13"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.EnterActions>
@@ -607,11 +544,8 @@
                                             <DoubleAnimation Storyboard.TargetName="HoverOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="0"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.15"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
@@ -623,27 +557,18 @@
                                             <DoubleAnimation Storyboard.TargetName="PressOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="1"
-                                                             Duration="0:0:0.09">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
                                                              To="0.94"
-                                                             Duration="0:0:0.09">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
                                                              To="0.94"
-                                                             Duration="0:0:0.09">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.08"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.EnterActions>
@@ -653,27 +578,18 @@
                                             <DoubleAnimation Storyboard.TargetName="PressOverlay"
                                                              Storyboard.TargetProperty="Opacity"
                                                              To="0"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <CubicEase EasingMode="EaseOut" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseCubicOut}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
                                                              To="1"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseBackOutSoft}" />
                                             <DoubleAnimation Storyboard.TargetName="RootGrid"
                                                              Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
                                                              To="1"
-                                                             Duration="0:0:0.18">
-                                                <DoubleAnimation.EasingFunction>
-                                                    <BackEase EasingMode="EaseOut" Amplitude="0.22" />
-                                                </DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
+                                                             Duration="0:0:0.16"
+                                                             EasingFunction="{StaticResource EaseBackOutSoft}" />
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
@@ -1060,7 +976,7 @@
                                     </Grid>
 
                                     <DataTemplate.Triggers>
-                                        <!-- Active Connected Arc Tab seamlessly fused into Row 1 (#E8FAFCFF) with 170ms liquid fade -->
+                                        <!-- Active Connected Arc Tab seamlessly fused into Row 1 (#E8FAFCFF) with 120ms liquid fade -->
                                         <DataTrigger Binding="{Binding IsSelected}" Value="True">
                                             <Setter TargetName="TabPill" Property="Height" Value="33" />
                                             <Setter TargetName="TabPill" Property="Margin" Value="0" />
@@ -1077,7 +993,7 @@
                                                         <DoubleAnimation Storyboard.TargetName="ActiveTabSurfaceHost"
                                                                          Storyboard.TargetProperty="Opacity"
                                                                          To="1"
-                                                                         Duration="0:0:0.17"
+                                                                         Duration="0:0:0.12"
                                                                          EasingFunction="{StaticResource EaseCubicOut}" />
                                                     </Storyboard>
                                                 </BeginStoryboard>
@@ -1088,17 +1004,18 @@
                                                         <DoubleAnimation Storyboard.TargetName="ActiveTabSurfaceHost"
                                                                          Storyboard.TargetProperty="Opacity"
                                                                          To="0"
-                                                                         Duration="0:0:0.17"
+                                                                         Duration="0:0:0.10"
                                                                          EasingFunction="{StaticResource EaseCubicOut}" />
                                                     </Storyboard>
                                                 </BeginStoryboard>
                                             </DataTrigger.ExitActions>
                                         </DataTrigger>
 
-                                        <!-- Inactive Tab Soft Glass Pill Hover (150ms smooth fade) -->
+                                        <!-- Inactive Tab Soft Glass Pill Hover (120ms smooth fade) -->
                                         <MultiDataTrigger>
                                             <MultiDataTrigger.Conditions>
                                                 <Condition Binding="{Binding IsSelected}" Value="False" />
+                                                <Condition Binding="{Binding IsClosing}" Value="False" />
                                                 <Condition Binding="{Binding RelativeSource={RelativeSource Self}, Path=IsMouseOver}" Value="True" />
                                             </MultiDataTrigger.Conditions>
                                             <Setter TargetName="TabTitleText" Property="Foreground" Value="#0F172A" />
@@ -1110,7 +1027,7 @@
                                                         <DoubleAnimation Storyboard.TargetName="TabHoverSurface"
                                                                          Storyboard.TargetProperty="Opacity"
                                                                          To="1"
-                                                                         Duration="0:0:0.15"
+                                                                         Duration="0:0:0.12"
                                                                          EasingFunction="{StaticResource EaseCubicOut}" />
                                                     </Storyboard>
                                                 </BeginStoryboard>
@@ -1121,12 +1038,18 @@
                                                         <DoubleAnimation Storyboard.TargetName="TabHoverSurface"
                                                                          Storyboard.TargetProperty="Opacity"
                                                                          To="0"
-                                                                         Duration="0:0:0.15"
+                                                                         Duration="0:0:0.12"
                                                                          EasingFunction="{StaticResource EaseCubicOut}" />
                                                     </Storyboard>
                                                 </BeginStoryboard>
                                             </MultiDataTrigger.ExitActions>
                                         </MultiDataTrigger>
+
+                                        <!-- Closing Tab Suppression (clean collapse without hover/separator artifacts) -->
+                                        <DataTrigger Binding="{Binding IsClosing}" Value="True">
+                                            <Setter TargetName="TabHoverSurface" Property="Visibility" Value="Collapsed" />
+                                            <Setter TargetName="InactiveSeparator" Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
 
                                         <!-- Cross-Tab File Drag Hover Highlight -->
                                         <DataTrigger Binding="{Binding IsDragHoverTarget}" Value="True">
