@@ -70,10 +70,69 @@ namespace LeafTab.RegressionTests
                     secondary.Activate();
                     await Task.Delay(100);
                     Check(ReferenceEquals(application.MainWindow, secondary));
+
+                    ExplorerTabItem existing = window.Tabs[0];
+                    Check(await WaitNativeConditionAsync(() => existing.BrowserHost.IsFolderNavigationComplete(existing.CurrentPidl)));
+                    IntPtr owner = new WindowInteropHelper(window).Handle;
+                    window.WindowState = WindowState.Minimized;
+                    Check(await WaitNativeConditionAsync(() => NativeMethods.IsIconic(owner)));
+                    string file = Path.Combine(a, "刚生成, 方案.txt");
+                    File.WriteAllText(file, "fixture");
+                    bool revealed = await application.RouteExternalLaunchRequestAsync(
+                        LaunchRequestParser.Parse(new[] { "/select," + file }));
+                    bool foreground = await WaitNativeConditionAsync(() =>
+                        NativeMethods.GetForegroundWindow() == owner && !NativeMethods.IsIconic(owner));
+                    Test("External reveal reuses the background tab in its minimized owner and selects the new file", () =>
+                        Check(revealed && ReferenceEquals(existing, window.SelectedTab) &&
+                            application.ManagedWindows.Count == 2 && window.Tabs.Count == 2 && secondary.Tabs.Count == 1 &&
+                            SameSelectedPaths(existing.BrowserHost.GetSelectedPaths(), new[] { file })));
+                    Test("Reveal restores the owner to the foreground without leaving it always on top", () =>
+                    {
+                        const int WS_EX_TOPMOST = 0x00000008;
+                        Check(foreground && window.WindowState != WindowState.Minimized && !window.Topmost &&
+                            (NativeMethods.GetWindowLongPtr(owner, NativeMethods.GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) == 0);
+                    });
+
+                    window.ActivateTab(window.Tabs[1]);
+                    secondary.Activate();
+                    Check(await WaitNativeConditionAsync(() => ReferenceEquals(application.MainWindow, secondary)));
                     secondary.Close();
                     store.Flush();
                     Test("Closing the active secondary window preserves the surviving window's nonzero selected tab", () =>
                         Check(config.OpenTabs.Count == 2 && config.SelectedTabIndex == 1 && config.OpenTabs[1].CurrentPath == b));
+
+                    string fresh = MakeDirectory("standby-rapid");
+                    string target = Path.Combine(fresh, "最后一项.txt");
+                    File.WriteAllText(target, "fixture");
+                    // Issue both requests in one dispatcher turn, before an animated tab has finished opening.
+                    Task<bool> open = application.RouteExternalLaunchRequestAsync(LaunchRequestParser.Parse(new[] { fresh }));
+                    Task<bool> select = application.RouteExternalLaunchRequestAsync(LaunchRequestParser.Parse(new[] { "/select," + target }));
+                    bool[] results = await Task.WhenAll(open, select);
+                    Test("Back-to-back folder open and reveal create one new tab and select the target", () =>
+                        Check(results.All(ok => ok) && application.ManagedWindows.Count == 1 && window.Tabs.Count == 3 &&
+                            window.SelectedTab is ExplorerTabItem opened && opened.FileSystemPath == fresh &&
+                            SameSelectedPaths(opened.BrowserHost.GetSelectedPaths(), new[] { target })));
+
+                    ExplorerTabItem preferred = window.AddNewTab(existing.CurrentPidl, activate: true, animateOpen: false);
+                    var match = application.TryFindExistingOpenTab(existing.CurrentPidl, skipThisPcWhenForeground: false);
+                    Test("The active tab wins when one window contains duplicate folder tabs", () =>
+                        Check(ReferenceEquals(match?.Tab, preferred)));
+
+                    Check(await WaitNativeConditionAsync(() => preferred.BrowserHost.IsFolderNavigationComplete(existing.CurrentPidl)));
+                    ExplorerTabItem destination = window.Tabs[1];
+                    bool matchedPending = false;
+                    void CheckPendingRoute(object? sender, EventArgs args)
+                    {
+                        var oldFolder = application.TryFindExistingOpenTab(existing.CurrentPidl, skipThisPcWhenForeground: false);
+                        var nextFolder = application.TryFindExistingOpenTab(destination.CurrentPidl, skipThisPcWhenForeground: false);
+                        matchedPending = ReferenceEquals(oldFolder?.Tab, existing) && ReferenceEquals(nextFolder?.Tab, preferred);
+                    }
+                    preferred.BrowserHost.NavigationStarting += CheckPendingRoute;
+                    try { Check(preferred.BrowserHost.NavigateToPidl(destination.CurrentPidl)); }
+                    finally { preferred.BrowserHost.NavigationStarting -= CheckPendingRoute; }
+                    Test("While the tab still displays A, pending navigation makes it reusable only for B", () =>
+                        Check(matchedPending));
+                    Check(await WaitNativeConditionAsync(() => preferred.BrowserHost.IsFolderNavigationComplete(destination.CurrentPidl)));
                 }
                 finally
                 {

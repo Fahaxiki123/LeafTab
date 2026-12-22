@@ -1,3 +1,13 @@
+# LeafTab 0.10.1 文件定位修复（2026-12-22）
+
+在 Windows 11 x64 上，原版从一个目录切到另一个目录时，`SHOpenFolderAndSelectItems` 可能在约 20 秒后返回 `E_ABORT`。此时 `FindWindowSW` 已能找到新目录，选择命令却没有送达。修复后，目录变化时重新登记 Shell 视图，同一目录的重复更新保持原登记。
+
+- 修复版实机验证覆盖从后台唤醒、新开与复用标签、最小化恢复、长列表滚动、文件刚写入、中文与空格路径、32 位调用方多选和 `explorer.exe /select`。连续 18 次定位均核对了真实选区和窗口前台状态。
+- 新增回归覆盖切换目录时的注册变化、只读查询不激活窗口、列表重置后的多选恢复、跨窗口复用和连续打开同一目录。可用 `scripts/verify.ps1 -IncludeInteractive` 运行，需有可交互的 Windows 桌面。
+- 本轮未在 Windows 10 或混合 DPI 多屏环境复测。不同设备的目录加载时间可能不同。
+
+---
+
 # LeafTab 0.10.0 发布验收（2026-12-11）
 
 - 正式版本主程序（`LeafTab.csproj`）、安装器（`LeafTab.Setup.csproj`）、清单、诊断标题、版本号常量与回归断言统一升级为 `0.10.0`。干净 `Release | x64`（`--no-incremental`）构建 `0` 警告、`0` 错误（自动编译 x64 原生 `LeafTabExplorerBridge.dll` 并嵌入 `LeafTab.exe`，同步打包生成 `LeafTab-v0.10.0-Setup-x64.exe`）。

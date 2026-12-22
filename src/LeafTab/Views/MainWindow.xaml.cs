@@ -133,6 +133,9 @@ namespace LeafTab.Views
 
         public ObservableCollection<ExplorerTabItem> Tabs => _tabs;
         public ExplorerTabItem? SelectedTab => _selectedTab;
+        internal bool CanReuseFolderTab(ExplorerTabItem tab) =>
+            !tab.IsClosing && !_closingTabs.Contains(tab) && !_movingTabs.Contains(tab) &&
+            !ReferenceEquals(_pendingSearchTab, tab);
         internal bool HasPrewarmedHost => _prewarmedThisPcHosts.Count > 0;
         internal bool IsClosingOrClosed => _isClosingWindow;
         internal bool IsStatusPollingActive => _statusRefreshTimer.IsEnabled;
@@ -912,13 +915,13 @@ namespace LeafTab.Views
             }
 
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
-            if (WindowState == WindowState.Minimized)
+            if (WindowState == WindowState.Minimized || (hwnd != IntPtr.Zero && NativeMethods.IsIconic(hwnd)))
             {
-                WindowState = WindowState.Normal;
                 if (hwnd != IntPtr.Zero)
                 {
                     NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
                 }
+                else WindowState = WindowState.Normal;
             }
 
             if (hwnd != IntPtr.Zero && !NativeMethods.IsWindowVisible(hwnd))
@@ -929,9 +932,21 @@ namespace LeafTab.Views
             }
 
             Activate();
-            if (hwnd != IntPtr.Zero)
+            if (hwnd != IntPtr.Zero && NativeMethods.GetForegroundWindow() != hwnd)
             {
                 NativeMethods.SetForegroundWindow(hwnd);
+                // Windows may deny the foreground request from a background COM
+                // server. Raise this window once without changing its topmost policy.
+                if (NativeMethods.GetForegroundWindow() != hwnd && !Topmost &&
+                    (NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64() & NativeMethods.WS_EX_TOPMOST) == 0)
+                {
+                    const uint flags = NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOOWNERZORDER;
+                    if (NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0, flags))
+                    {
+                        try { NativeMethods.SetForegroundWindow(hwnd); }
+                        finally { NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0, flags); }
+                    }
+                }
             }
 
             SyncStatusTimerState();
@@ -1160,7 +1175,10 @@ namespace LeafTab.Views
                 DiagnosticLog.Write("external-open-navigation-unconfirmed");
                 return false;
             }
-            if (!ReferenceEquals(_selectedTab, tab) || !IsVisible || _isClosingWindow) return false;
+            if (!ReferenceEquals(_selectedTab, tab) || !IsVisible || _isClosingWindow || tab.IsClosing) return false;
+            // An already mounted background tab has no NavigationCompleted event.
+            // Publish it now instead of waiting for the deferred tab-switch callback.
+            if (item.SelectItemNames.Count == 0) RefreshShellViewRegistration();
             if (item.SelectItemNames.Count > 0)
             {
                 bool selected = await tab.BrowserHost.SelectChildItemsWhenReadyAsync(item.SelectItemNames);
@@ -1817,7 +1835,11 @@ namespace LeafTab.Views
                 BrowserStackGrid.Children.Add(tab.BrowserHost);
             }
 
-            if (!ReferenceEquals(_selectedTab, tab)) _selectedTab?.BrowserHost.CancelPendingWpfEditorFocus();
+            if (!ReferenceEquals(_selectedTab, tab))
+            {
+                _selectedTab?.BrowserHost.CancelPendingWpfEditorFocus();
+                _selectedTab?.BrowserHost.CancelExternalSelection();
+            }
             _selectedTab = tab;
             EnsureActiveTabVisible();
             BringActiveTabIntoViewSoon(tab);
@@ -1913,7 +1935,34 @@ namespace LeafTab.Views
             }
             _shellViewRegistration.Update(new WindowInteropHelper(this).Handle, tab.CurrentPidl,
                 tab.BrowserHost.AcquireShellViewPointer, activate: BringWindowToFront,
-                isEnabled: () => ShellIntegrationService.IsDefaultExplorerEnabled());
+                isEnabled: () => !_isClosingWindow && IsVisible && ReferenceEquals(_selectedTab, tab) &&
+                    !tab.IsClosing && tab.BrowserHost.IsFolderNavigationComplete(tab.CurrentPidl) &&
+                    ShellIntegrationService.IsDefaultExplorerEnabled(),
+                onSelection: (child, flags) =>
+                {
+                    if (!ReferenceEquals(_selectedTab, tab) || _isClosingWindow || tab.IsClosing) return;
+                    if ((flags & ShellConstants.SVSI_DESELECTOTHERS) != 0)
+                        EnsureShellSelectionWindowVisible(tab);
+                    tab.BrowserHost.ObserveShellSelection(child, flags);
+                });
+        }
+
+        private void EnsureShellSelectionWindowVisible(ExplorerTabItem tab)
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (NativeMethods.GetForegroundWindow() != hwnd || NativeMethods.IsIconic(hwnd) ||
+                !NativeMethods.IsWindowVisible(hwnd))
+                BringWindowToFront();
+
+            // A hidden caller can apply SW_HIDE to our HWND as the Shell command
+            // returns. Repair only a native/WPF visibility mismatch, never undo a
+            // user minimizing, closing, switching tabs or leaving the app.
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                if (!_isClosingWindow && IsVisible && ReferenceEquals(tab, _selectedTab) && !tab.IsClosing &&
+                    !NativeMethods.IsIconic(hwnd) && !NativeMethods.IsWindowVisible(hwnd))
+                    BringWindowToFront();
+            }));
         }
 
         private void PushClosedTabSnapshot(ExplorerTabItem tab)

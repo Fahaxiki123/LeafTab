@@ -20,7 +20,7 @@ namespace LeafTab.Services
         internal bool IsRegistered => _cookie != 0;
 
         internal bool Update(IntPtr hwnd, IntPtr folderPidl, Func<IntPtr> acquireShellView, Action? activate = null,
-            Func<bool>? isEnabled = null)
+            Func<bool>? isEnabled = null, Action<IntPtr, uint>? onSelection = null)
         {
             if (hwnd == IntPtr.Zero || folderPidl == IntPtr.Zero || (isEnabled != null && !isEnabled()))
             {
@@ -30,7 +30,11 @@ namespace LeafTab.Services
 
             try
             {
-                if (_hwnd != hwnd) Dispose();
+                // SHOpenFolderAndSelectItems waits for a new ShellWindows registration
+                // after invoking the folder verb. OnNavigate alone updates FindWindowSW
+                // but leaves that caller waiting for 20 seconds when a tab is reused.
+                byte[] bytes = PidlManager.ToBytes(folderPidl);
+                if (_hwnd != hwnd || (_cookie != 0 && !Equal(_location, bytes))) Dispose();
                 if (_windows == null)
                 {
                     Type type = Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"), true)!;
@@ -39,13 +43,17 @@ namespace LeafTab.Services
                 if (_browser == null)
                 {
                     var uiDispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
-                    _browser = new ShellSelectionBrowser(hwnd, acquireShellView, activate, isEnabled,
-                        () => uiDispatcher.BeginInvoke(new Action(Dispose)));
+                    ShellSelectionBrowser? owner = null;
+                    owner = new ShellSelectionBrowser(hwnd, acquireShellView, activate, isEnabled,
+                        () => uiDispatcher.BeginInvoke(new Action(() =>
+                        {
+                            if (ReferenceEquals(owner, _browser)) Dispose();
+                        })), onSelection);
+                    _browser = owner;
                 }
                 else
-                    _browser.SetView(acquireShellView, activate, isEnabled);
+                    _browser.SetView(acquireShellView, activate, isEnabled, onSelection);
 
-                byte[] bytes = PidlManager.ToBytes(folderPidl);
                 if (_cookie == 0)
                 {
                     object pendingLocation = bytes;
@@ -56,10 +64,6 @@ namespace LeafTab.Services
                     if (_cookie != registeredCookie) _windows.Revoke(_cookie);
                     _cookie = registeredCookie;
                     _hwnd = hwnd;
-                }
-
-                if (!Equal(_location, bytes))
-                {
                     object location = bytes;
                     _windows.OnNavigate(_cookie, ref location);
                     _location = bytes;
@@ -150,24 +154,25 @@ namespace LeafTab.Services
         private readonly IntPtr _hwnd;
         private Func<IntPtr>? _acquireView;
         private Action? _activate;
+        private Action<IntPtr, uint>? _onSelection;
         private Func<bool>? _isEnabled;
         private readonly Action? _invalidate;
 
         internal ShellSelectionBrowser(IntPtr hwnd, Func<IntPtr> acquireView, Action? activate,
-            Func<bool>? isEnabled = null, Action? invalidate = null)
+            Func<bool>? isEnabled = null, Action? invalidate = null, Action<IntPtr, uint>? onSelection = null)
         {
             _hwnd = hwnd;
             _invalidate = invalidate;
-            SetView(acquireView, activate, isEnabled);
+            SetView(acquireView, activate, isEnabled, onSelection);
         }
 
         public int HWND { get { RequireAvailable(); return unchecked((int)_hwnd.ToInt64()); } }
         public string FullName => Assembly.GetExecutingAssembly().Location;
         public string Name => "LeafTab";
 
-        internal void SetView(Func<IntPtr> acquireView, Action? activate, Func<bool>? isEnabled)
-        { _acquireView = acquireView; _activate = activate; _isEnabled = isEnabled; }
-        internal void Detach() { _acquireView = null; _activate = null; _isEnabled = null; }
+        internal void SetView(Func<IntPtr> acquireView, Action? activate, Func<bool>? isEnabled, Action<IntPtr, uint>? onSelection)
+        { _acquireView = acquireView; _activate = activate; _isEnabled = isEnabled; _onSelection = onSelection; }
+        internal void Detach() { _acquireView = null; _activate = null; _isEnabled = null; _onSelection = null; }
         private bool IsAvailable(out Func<IntPtr>? acquireView)
         {
             acquireView = _acquireView;
@@ -194,7 +199,22 @@ namespace LeafTab.Services
                 {
                     IntPtr view = acquireView();
                     if (view == IntPtr.Zero) return E_NOINTERFACE;
-                    try { return Marshal.QueryInterface(view, ref iid, out result); }
+                    try
+                    {
+                        // Windows asks Document for SID_SFolderView / IShellView to
+                        // select children. Merely querying a view must never take focus.
+                        if (service == ShellConstants.IID_IFolderView && iid == ShellConstants.IID_IShellView &&
+                            _onSelection is { } onSelection)
+                        {
+                            var native = (IShellView)Marshal.GetUniqueObjectForIUnknown(view);
+                            var selectionView = new ShellSelectionView(native,
+                                () => IsAvailable(out var current) && Equals(current, acquireView),
+                                onSelection);
+                            result = Marshal.GetComInterfaceForObject(selectionView, typeof(IShellView));
+                            return 0;
+                        }
+                        return Marshal.QueryInterface(view, ref iid, out result);
+                    }
                     finally { Marshal.Release(view); }
                 }
                 if (service != ShellConstants.SID_STopLevelBrowser && service != ShellConstants.IID_IShellBrowser)

@@ -838,7 +838,7 @@ namespace LeafTab.ViewModels
 
         private static string BuildVersionDisplayText()
         {
-            string version = "0.10.0";
+            string version = "0.10.1";
             try
             {
                 Assembly asm = typeof(SettingsViewModel).Assembly;

@@ -5,6 +5,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using LeafTab.Interop;
+using LeafTab.Shared;
 
 namespace LeafTab.Controls
 {
@@ -16,6 +17,7 @@ namespace LeafTab.Controls
         private bool _externalNavigationFailed;
         private IntPtr _externalPendingPidl;
         private IntPtr _externalCompletedPidl;
+        private List<string>? _shellSelectionBatch;
 
         public event EventHandler? NavigationStarting;
 
@@ -55,6 +57,25 @@ namespace LeafTab.Controls
 
         internal bool HasRequestedDifferentFolder(IntPtr expectedPidl) =>
             _externalPendingPidl != IntPtr.Zero && !PidlManager.AreEqual(_externalPendingPidl, expectedPidl);
+
+        internal bool MatchesExternalFolder(IntPtr targetPidl, string? targetPath, IntPtr tabPidl, string? tabPath)
+        {
+            if (_isDestroyed || _externalNavigationFailed || _isShowingSearchResults || targetPidl == IntPtr.Zero)
+                return false;
+
+            // During A -> B the tab caption can still describe A. A newly animated tab
+            // can also be waiting to mount its browser when the next request arrives.
+            IntPtr folder = _externalNavigationPending ? _externalPendingPidl :
+                _externalCompletedPidl != IntPtr.Zero ? _externalCompletedPidl : _pendingInitialPidl;
+            if (folder == IntPtr.Zero) return false;
+            if (PidlManager.AreEqual(folder, targetPidl)) return true;
+            if (string.IsNullOrWhiteSpace(targetPath)) return false;
+
+            // Known folders can have multiple PIDLs. Reuse the cached path unless
+            // the host has navigated ahead of the tab's displayed metadata.
+            string? path = PidlManager.AreEqual(folder, tabPidl) ? tabPath : PidlManager.TryGetFileSystemPath(folder);
+            return LeafTab.Shared.ShellAssociationRecovery.PathsEqual(path, targetPath);
+        }
 
         internal async Task<bool> WaitForFolderNavigationAsync(IntPtr expectedPidl, int timeoutMs = 5000,
             CancellationToken cancellationToken = default)
@@ -112,6 +133,52 @@ namespace LeafTab.Controls
             }
         }
 
+        internal void CancelExternalSelection()
+        {
+            _externalSelectionSerial++;
+            _shellSelectionBatch = null;
+        }
+
+        // SHOpenFolderAndSelectItems calls SelectItem once per child, with
+        // DESELECTOTHERS on the first. Copy names now, never retain borrowed PIDLs.
+        internal void ObserveShellSelection(IntPtr childPidl, uint flags)
+        {
+            bool first = (flags & ShellConstants.SVSI_DESELECTOTHERS) != 0;
+            if (first) CancelExternalSelection();
+            if (_isDestroyed || _externalNavigationPending || _isShowingSearchResults ||
+                _externalCompletedPidl == IntPtr.Zero || (!first && _shellSelectionBatch == null)) return;
+
+            IntPtr full = PidlManager.Combine(_externalCompletedPidl, childPidl);
+            string? name;
+            try { name = Path.GetFileName(PidlManager.TryGetFileSystemPath(full)); }
+            finally { PidlManager.Free(ref full); }
+            if (string.IsNullOrWhiteSpace(name) || (!first && _shellSelectionBatch?.Count >= 128))
+            {
+                // Leave unsupported and oversized selections entirely to the native view.
+                CancelExternalSelection();
+                return;
+            }
+            if (first)
+            {
+                _shellSelectionBatch = new List<string> { name! };
+                _ = ConfirmShellSelectionAsync(_shellSelectionBatch);
+            }
+            else _shellSelectionBatch?.Add(name!);
+        }
+
+        private async Task ConfirmShellSelectionAsync(List<string> batch)
+        {
+            try
+            {
+                await SelectItemsCoreAsync(batch, CancellationToken.None, 5000, nativeSelection: true);
+            }
+            catch (Exception ex) { DiagnosticLog.Write("shell-selection-check-failed", ex); }
+            finally
+            {
+                if (ReferenceEquals(batch, _shellSelectionBatch)) _shellSelectionBatch = null;
+            }
+        }
+
         public async Task<bool> SelectChildItemsWhenReadyAsync(IEnumerable<string> childFileNames,
             CancellationToken cancellationToken = default, int timeoutMs = 5000)
         {
@@ -121,16 +188,26 @@ namespace LeafTab.Controls
             foreach (string name in childFileNames)
                 if (!string.IsNullOrWhiteSpace(name) && seen.Add(name)) names.Add(name);
             if (names.Count == 0 || names.Count > 128 || _isDestroyed) return false;
+            return await SelectItemsCoreAsync(names, cancellationToken, timeoutMs, nativeSelection: false);
+        }
 
+        private async Task<bool> SelectItemsCoreAsync(List<string> names, CancellationToken cancellationToken,
+            int timeoutMs, bool nativeSelection)
+        {
             int selectionSerial = ++_externalSelectionSerial;
             int navigationSerial = _externalNavigationSerial;
             bool searchView = _isShowingSearchResults;
             var initialVisibility = Visibility;
             var timer = Stopwatch.StartNew();
+            bool refreshed = false;
+            bool verify = nativeSelection;
             EventHandler cancelForInteraction = (_, _) => _externalSelectionSerial++;
             ViewInteractionOccurred += cancelForInteraction;
             try
             {
+                // The native view may finish a selection asynchronously. Give it
+                // one chance to settle before touching the list or refreshing.
+                if (nativeSelection) await Task.Delay(80, cancellationToken).ConfigureAwait(true);
                 while (!_isDestroyed && !cancellationToken.IsCancellationRequested &&
                        selectionSerial == _externalSelectionSerial && navigationSerial == _externalNavigationSerial &&
                        searchView == _isShowingSearchResults &&
@@ -139,15 +216,24 @@ namespace LeafTab.Controls
                 {
                     if (!_externalNavigationPending)
                     {
-                        for (int i = 0; i < names.Count; i++)
-                            TrySelectChildByName(names[i], beginRename: false, deselectOthers: i == 0, focusItem: i == 0);
-
-                        if (SelectionContainsAll(names, GetSelectedPaths()))
+                        if (verify && SelectionContainsAll(names, GetSelectedPaths()))
                         {
                             InvalidateSelectionCache();
                             FocusNativeView();
                             return true;
                         }
+                        if (!refreshed && !searchView && timer.ElapsedMilliseconds >= 300 &&
+                            !string.IsNullOrEmpty(PidlManager.TryGetFileSystemPath(_externalCompletedPidl)))
+                        {
+                            refreshed = true;
+                            RefreshBrowseView();
+                        }
+                        else
+                        {
+                            for (int i = 0; i < names.Count; i++)
+                                TrySelectChildByName(names[i], beginRename: false, deselectOthers: i == 0, focusItem: i == 0);
+                        }
+                        verify = true;
                     }
                     long elapsed = timer.ElapsedMilliseconds;
                     int delayMs = elapsed < 240 ? 20 : (elapsed < 1000 ? 50 : 80);

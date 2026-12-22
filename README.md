@@ -2,15 +2,24 @@
 
 **[获取最新稳定版](https://github.com/Fahaxiki123/LeafTab/releases/latest)** · [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)
 
-截至 **2026-12-11** 已核对发布版本：**v0.10.0 云雾设置窗、零位移极简搜索、预览提速与液态玻璃动效版**（2026-12-11 发布）。
+当前稳定版 **v0.10.1**（2026-12-22 发布）修复了从其他应用打开文件所在目录时等待过久、文件未选中和窗口未前置的问题。
 
-**[下载 v0.10.0 Windows x64 安装包](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.10.0/LeafTab-v0.10.0-Setup-x64.exe)** · [版本说明](https://github.com/Fahaxiki123/LeafTab/releases/tag/v0.10.0) · [SHA-256 校验文件](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.10.0/SHA256SUMS.txt) · [同版本源码](https://github.com/Fahaxiki123/LeafTab/tree/v0.10.0)
+**[下载 v0.10.1 Windows x64 安装包](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.10.1/LeafTab-v0.10.1-Setup-x64.exe)** · [版本说明](https://github.com/Fahaxiki123/LeafTab/releases/tag/v0.10.1) · [SHA-256 校验文件](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.10.1/SHA256SUMS.txt) · [同版本源码](https://github.com/Fahaxiki123/LeafTab/tree/v0.10.1)
 
 一款面向 **Windows 10 x64（1903~22H2）与 Windows 11 x64** 的轻量级、无广告、免管理员纯 HKCU 集成多标签资源管理器（设置窗内置可选「保守兼容模式」可按需禁用进程内桥接）。
 
-内部直接托管 Windows 官方公开的 `IExplorerBrowser`（`SHELLDLL_DefView`）原生视图控件，外层基于 `.NET Framework 4.8 + WPF` 打造简约高级的 **Apple 风「极简云雾」液态玻璃（Liquid Glass）** 功能区、自适应圆弧连接标签栏（空间不足时可横向滚动并使用标签列表）、极简无框悬浮命令栏、SF Symbols 双色调分层矢量图标体系、可交互面包屑与异步搜索舱。提供轻量级 **图形化一键安装包（约 602.5 KiB）**，支持软件内检查更新与原地静默升级，基于系统自带运行时，零第三方 DLL 依赖。
+内部直接托管 Windows 官方公开的 `IExplorerBrowser`（`SHELLDLL_DefView`）原生视图控件，外层基于 `.NET Framework 4.8 + WPF` 打造简约高级的 **Apple 风「极简云雾」液态玻璃（Liquid Glass）** 功能区、自适应圆弧连接标签栏（空间不足时可横向滚动并使用标签列表）、极简无框悬浮命令栏、SF Symbols 双色调分层矢量图标体系、可交互面包屑与异步搜索舱。提供轻量级 **图形化一键安装包**，支持软件内检查更新与原地静默升级，基于系统自带运行时，零第三方 DLL 依赖。
 
 ---
+
+## 0.10.1 更新内容
+
+从浏览器、聊天软件等应用点击「在文件资源管理器中显示」时，LeafTab 会打开文件所在目录、选中文件并滚动到对应位置。
+
+- **修复定位超时。** 切换目录时重新向 Windows 登记文件列表，解决部分请求等待约 20 秒后只打开目录、没有选中文件的问题。
+- **优先使用已有标签页。** 开启目录复用后，优先切到当前窗口或其他窗口中已打开的目标目录。找不到时新建标签页，跳过正在关闭或移往别处的标签页。
+- **新文件自动补选。** 文件刚生成、列表尚未更新时，LeafTab 会检查选中结果，必要时刷新一次并重试。切换标签页或手动改选会停止本次重试。
+- **恢复并前置窗口。** 定位文件时恢复最小化或被遮挡的窗口，完成后不保持永久置顶。
 
 ## 0.10.0 更新内容
 
@@ -127,9 +136,9 @@
 
 ## 下载与安装
 
-前往 [**最新稳定版下载页**](https://github.com/Fahaxiki123/LeafTab/releases/latest) 获取当前发布。上方 v0.10.0 安装包、校验文件和源码均固定到同一版本；后续升级可直接在软件内 `Ctrl + ,` →「关于与更新」一键检查完成，或使用最新稳定版入口，查找旧版使用 [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)。
+前往 [**最新稳定版下载页**](https://github.com/Fahaxiki123/LeafTab/releases/latest) 获取当前发布。上方 v0.10.1 安装包、校验文件和源码均固定到同一版本；后续升级可直接在软件内 `Ctrl + ,` →「关于与更新」一键检查完成，或使用最新稳定版入口，查找旧版使用 [全部版本](https://github.com/Fahaxiki123/LeafTab/releases)。
 
-- **已核对的 v0.10.0 图形化安装包**：[LeafTab-v0.10.0-Setup-x64.exe](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.10.0/LeafTab-v0.10.0-Setup-x64.exe)（约 602.5 KiB）
+- **已核对的 v0.10.1 图形化安装包**：[LeafTab-v0.10.1-Setup-x64.exe](https://github.com/Fahaxiki123/LeafTab/releases/download/v0.10.1/LeafTab-v0.10.1-Setup-x64.exe)
   - 纯用户态免管理员权限安装（默认安装至 `%LOCALAPPDATA%\Programs\LeafTab`），支持自定义安装路径与覆盖升级；
   - 安装向导内可一键勾选**「设为默认资源管理器（接管文件夹与 Win+E）」**、**「添加文件夹右键菜单」**与**「桌面/开始菜单快捷方式」**；
   - 支持在 Windows **「设置 → 应用 → 安装的应用」**中一键干净卸载，卸载时自动恢复系统默认文件夹打开方式，不留任何损坏关联。
@@ -232,7 +241,7 @@ msbuild LeafTab.sln /t:Restore,Build /p:Configuration=Release /p:Platform=x64
 编译产物位于：
 ```text
 src\LeafTab\bin\x64\Release\net48\LeafTab.exe                              # 主程序编译产物（由安装包自动压缩内嵌）
-src\LeafTab.Setup\bin\x64\Release\net48\LeafTab-v0.10.0-Setup-x64.exe      # 图形化一键安装包（内嵌压缩主程序与卸载向导）
+src\LeafTab.Setup\bin\x64\Release\net48\LeafTab-v0.10.1-Setup-x64.exe      # 图形化一键安装包（内嵌压缩主程序与卸载向导）
 ```
 
 ---

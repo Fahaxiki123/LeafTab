@@ -562,16 +562,17 @@ namespace LeafTab
             string? targetFsPath = PidlManager.TryGetFileSystemPath(targetPidl);
             foreach (MainWindow w in ordered)
             {
+                bool Matches(ExplorerTabItem tab) => w.CanReuseFolderTab(tab) &&
+                    tab.BrowserHost.MatchesExternalFolder(targetPidl, targetFsPath, tab.CurrentPidl, tab.FileSystemPath);
+
+                ExplorerTabItem? selected = w.SelectedTab;
+                if (selected != null && Matches(selected))
+                    return (w, selected);
+
                 foreach (ExplorerTabItem tab in w.Tabs)
                 {
-                    if (!tab.BrowserHost.IsShowingSearchResults &&
-                        tab.CurrentPidl != IntPtr.Zero &&
-                        (PidlManager.AreEqual(tab.CurrentPidl, targetPidl) ||
-                         (!string.IsNullOrWhiteSpace(targetFsPath) &&
-                          ShellAssociationRecovery.PathsEqual(tab.FileSystemPath, targetFsPath))))
-                    {
+                    if (!ReferenceEquals(tab, selected) && Matches(tab))
                         return (w, tab);
-                    }
                 }
             }
 

@@ -186,7 +186,20 @@ namespace LeafTab.RegressionTests
                     .Invoke(host, new object[] { new HandleRef(null, parent) })!).Handle;
                 host.SyncBrowserRect();
                 Check(await WaitNativeConditionAsync(() => navigationCount > 0 && host.DirectUiHwnd != IntPtr.Zero));
-                Check(registration.Update(parent, folderPidl, host.AcquireShellViewPointer), "Could not register test view.");
+                int selectionCommands = 0;
+                void ObserveSelection(IntPtr child, uint flags)
+                {
+                    selectionCommands++;
+                    host.ObserveShellSelection(child, flags);
+                }
+                Check(registration.Update(parent, folderPidl, host.AcquireShellViewPointer, onSelection: ObserveSelection),
+                    "Could not register test view.");
+                int RegistrationCookie() => (int)typeof(ShellViewRegistration)
+                    .GetField("_cookie", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(registration)!;
+                int firstCookie = RegistrationCookie();
+                Test("Repeated updates of the same active folder preserve its registration", () =>
+                    Check(registration.Update(parent, folderPidl, host.AcquireShellViewPointer, onSelection: ObserveSelection) &&
+                        firstCookie != 0 && RegistrationCookie() == firstCookie));
                 windowsObject = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"), true)!);
                 var windows = (IShellWindowsRegistration)windowsObject!;
                 Test("ShellWindows discovers a registered native LeafTab view by its PIDL", () =>
@@ -194,6 +207,21 @@ namespace LeafTab.RegressionTests
                 // Do not launch the native API if lookup fails: it would open an unrelated
                 // desktop window instead of exercising our isolated hidden view.
                 Check(FindRegisteredShellWindow(windows, folderPidl) == unchecked((int)parent.ToInt64()));
+                Test("Reading a registered view does not start a file reveal", () => Check(selectionCommands == 0));
+                Test("Shell view clients can still query the native folder view without activating it", () =>
+                {
+                    var provider = new ShellSelectionBrowser(parent, host.AcquireShellViewPointer, null, onSelection: ObserveSelection);
+                    Guid service = ShellConstants.IID_IFolderView, viewId = ShellConstants.IID_IShellView;
+                    Check(provider.QueryService(ref service, ref viewId, out IntPtr ptr) == 0 && ptr != IntPtr.Zero);
+                    try
+                    {
+                        Guid folderView = ShellConstants.IID_IFolderView2;
+                        Check(Marshal.QueryInterface(ptr, ref folderView, out IntPtr fv) == 0 && fv != IntPtr.Zero);
+                        Marshal.Release(fv);
+                        Check(selectionCommands == 0);
+                    }
+                    finally { Marshal.Release(ptr); }
+                });
 
                 foreach (var scenario in new[] {
                     ("absolute file PIDL (cidl=0)", new[] { first }, true),
@@ -202,17 +230,28 @@ namespace LeafTab.RegressionTests
                     ("folder item selection", new[] { childFolder }, true)
                 })
                 {
+                    int before = selectionCommands;
                     int apiHr = await CallNativeSelectionAsync(folder, scenario.Item2, scenario.Item3);
                     bool selected = await WaitNativeConditionAsync(() => SameSelectedPaths(host.GetSelectedPaths(), scenario.Item2), 2500);
+                    await Task.Delay(150);
                     Test("SHOpenFolderAndSelectItems completes " + scenario.Item1, () =>
-                        Check(apiHr == 0 && selected, "API HRESULT=" + apiHr.ToString("X8") + "; selected=" + selected));
+                        Check(apiHr == 0 && selected && selectionCommands > before &&
+                            SameSelectedPaths(host.GetSelectedPaths(), scenario.Item2),
+                            "API HRESULT=" + apiHr.ToString("X8") + "; selected=" + selected + "; calls=" + (selectionCommands - before)));
                 }
+
+                // Simulate a view losing the native selection during a late layout.
+                Check(await CallNativeSelectionAsync(folder, new[] { first, second }, false) == 0);
+                host.ClearSelection();
+                bool recovered = await WaitNativeConditionAsync(() => SameSelectedPaths(host.GetSelectedPaths(), new[] { first, second }), 2000);
+                Test("Shell selection verification restores both items after a late list reset", () => Check(recovered));
 
                 var browser = NativeField<IExplorerBrowser>(host, "_browser");
                 await NavigatePrimaryForTestAsync(browser, destinationPidl, () => navigationCount, () => lastNavigation);
-                Check(registration.Update(parent, destinationPidl, host.AcquireShellViewPointer));
-                Test("OnNavigate removes the old location and exposes the new active directory", () =>
+                Check(registration.Update(parent, destinationPidl, host.AcquireShellViewPointer, onSelection: ObserveSelection));
+                Test("Switching folders in one HWND publishes a fresh registration for waiting Shell callers", () =>
                 {
+                    Check(RegistrationCookie() != firstCookie, "OnNavigate alone does not wake SHOpenFolderAndSelectItems.");
                     Check(FindRegisteredShellWindow(windows, folderPidl) != unchecked((int)parent.ToInt64()));
                     Check(FindRegisteredShellWindow(windows, destinationPidl) == unchecked((int)parent.ToInt64()));
                 });
