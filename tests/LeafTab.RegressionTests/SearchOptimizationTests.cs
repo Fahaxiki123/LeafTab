@@ -547,19 +547,21 @@ namespace LeafTab.RegressionTests
                     using var startGate = new ManualResetEventSlim(false);
                     var tasks = new Task<EverythingQueryResponse>[concurrency];
 
+                    // Blocking twelve pool workers at a barrier starves small CI
+                    // machines before the IPC client even gets its first call.
                     for (int i = 0; i < concurrency; i++)
                     {
-                        tasks[i] = Task.Run(async () =>
+                        tasks[i] = Task.Factory.StartNew(() =>
                         {
                             readyBarrier.Signal();
-                            startGate.Wait(3000);
-                            return await client.QueryRawAsync(
+                            Check(startGate.Wait(3000), "Concurrent IPC start gate timed out.");
+                            return client.QueryRawAsync(
                                 $"\"{indexedDir}\\\" concurrent",
                                 maxResults: 50,
                                 matchPath: true,
                                 timeoutMs: 2000,
-                                cancellationToken: CancellationToken.None).ConfigureAwait(false);
-                        });
+                                cancellationToken: CancellationToken.None);
+                        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
                     }
 
                     Check(readyBarrier.Wait(3000), "Concurrent IPC worker threads did not reach start barrier.");

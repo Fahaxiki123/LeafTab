@@ -243,9 +243,13 @@ namespace LeafTab.RegressionTests
                 Check(utfData.TextContent.IndexOf('\uFFFD') < 0, "Truncation split produced replacement characters.");
 
                 string ansiTxt = Path.Combine(dir, "ansi_note.txt");
-                string sample = "中文预览配置测试内容";
                 Encoding ansi = Encoding.Default;
-                File.WriteAllBytes(ansiTxt, ansi.GetBytes(sample));
+                // The preview falls back to the system ANSI code page. Keep the
+                // GBK sample on Chinese Windows and write real CP1252 on US runners.
+                string sample = ansi.CodePage == 1252 ? "Café déjà vu — 10 €" : "中文预览配置测试内容";
+                byte[] encoded = ansi.GetBytes(sample);
+                Check(ansi.GetString(encoded) == sample, $"Fixture cannot round-trip through CP{ansi.CodePage}.");
+                File.WriteAllBytes(ansiTxt, encoded);
                 FilePreviewData ansiData = FilePreviewService.LoadPreviewAsync(ansiTxt, "ansi_note.txt", false, "文本文档", CancellationToken.None)
                     .GetAwaiter().GetResult();
                 Check(ansiData.Kind == FilePreviewKind.Text);
